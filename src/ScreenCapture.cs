@@ -24,6 +24,8 @@ namespace SdrBrightness
     // with the sRGB curve Windows decoded it with, which gives back SDR content's original pixel values.
     static class ScreenCapture
     {
+        const int BandRows = 256;
+
         static readonly float[] HalfTable = BuildHalfTable();
         static readonly float[] Thresholds = BuildThresholds();
 
@@ -101,15 +103,60 @@ namespace SdrBrightness
             return all;
         }
 
+        // One Direct3D device per graphics adapter, kept for the life of the app. Creating and releasing a
+        // device for every screenshot leaves handles and memory behind in the graphics driver.
+        static readonly Dictionary<long, IntPtr[]> devices = new Dictionary<long, IntPtr[]>();
+
+        static long AdapterLuid(IntPtr adapter)
+        {
+            Dxgi.ADAPTER_DESC1 desc;
+            Check(Dxgi.Method<Dxgi.GetAdapterDesc1>(adapter, 10)(adapter, out desc), "DXGI");
+            return ((long)desc.LuidHigh << 32) | desc.LuidLow;
+        }
+
+        // Drops every kept device, e.g. after the driver was updated or reset.
+        public static void DropDevices()
+        {
+            foreach (IntPtr[] pair in devices.Values)
+            {
+                Marshal.Release(pair[1]);
+                Marshal.Release(pair[0]);
+            }
+            devices.Clear();
+        }
+
         static DesktopImage Duplicate(IntPtr adapter, IntPtr output, Rectangle bounds)
         {
-            IntPtr device = IntPtr.Zero, context = IntPtr.Zero, newer = IntPtr.Zero, dupl = IntPtr.Zero;
-            IntPtr resource = IntPtr.Zero, texture = IntPtr.Zero, staging = IntPtr.Zero;
+            long luid = AdapterLuid(adapter);
+            bool reused = devices.ContainsKey(luid);
+            try
+            {
+                return Duplicate(adapter, luid, output, bounds);
+            }
+            catch (InvalidOperationException)
+            {
+                if (!reused)
+                    throw;
+                DropDevices(); // a kept device can go stale; try once more with a new one
+                return Duplicate(adapter, luid, output, bounds);
+            }
+        }
+
+        static DesktopImage Duplicate(IntPtr adapter, long luid, IntPtr output, Rectangle bounds)
+        {
+            IntPtr[] pair;
+            if (!devices.TryGetValue(luid, out pair))
+            {
+                IntPtr d, c;
+                int level;
+                Check(Dxgi.D3D11CreateDevice(adapter, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, 7, out d, out level, out c), "Direct3D");
+                devices[luid] = pair = new[] { d, c };
+            }
+            IntPtr device = pair[0], context = pair[1], newer = IntPtr.Zero, dupl = IntPtr.Zero;
+            IntPtr resource = IntPtr.Zero, texture = IntPtr.Zero;
             bool holding = false;
             try
             {
-                int level;
-                Check(Dxgi.D3D11CreateDevice(adapter, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, 7, out device, out level, out context), "Direct3D");
 
                 // DuplicateOutput1 can hand over the FP16 desktop; plain DuplicateOutput only ever gives 8 bits.
                 Guid iid = Dxgi.IID_IDXGIOutput5;
@@ -161,55 +208,77 @@ namespace SdrBrightness
                 Check(Marshal.QueryInterface(resource, ref iid, out texture), "Capture");
                 Dxgi.TEXTURE2D_DESC desc;
                 Dxgi.Method<Dxgi.GetTextureDesc>(texture, 10)(texture, out desc);
-                Dxgi.TEXTURE2D_DESC copy = desc;
-                copy.MipLevels = 1;
-                copy.ArraySize = 1;
-                copy.SampleCount = 1;
-                copy.SampleQuality = 0;
-                copy.Usage = 3;              // D3D11_USAGE_STAGING
-                copy.BindFlags = 0;
-                copy.CPUAccessFlags = 0x20000; // D3D11_CPU_ACCESS_READ
-                copy.MiscFlags = 0;
-                Check(Dxgi.Method<Dxgi.CreateTexture2D>(device, 5)(device, ref copy, IntPtr.Zero, out staging), "Capture");
-                Dxgi.Method<Dxgi.CopyResource>(context, 47)(context, staging, texture);
-
-                Dxgi.MAPPED map;
-                Check(Dxgi.Method<Dxgi.Map>(context, 14)(context, staging, 0, 1, 0, out map), "Capture"); // D3D11_MAP_READ
-                try
-                {
-                    int w = (int)desc.Width, h = (int)desc.Height;
-                    var image = new DesktopImage { Bounds = new Rectangle(bounds.Location, new Size(w, h)) };
-                    if (desc.Format == Dxgi.FORMAT_R16G16B16A16_FLOAT)
-                    {
-                        image.Half = new short[w * h * 4];
-                        for (int y = 0; y < h; y++)
-                            Marshal.Copy(IntPtr.Add(map.Data, y * (int)map.RowPitch), image.Half, y * w * 4, w * 4);
-                    }
-                    else if (desc.Format == Dxgi.FORMAT_B8G8R8A8_UNORM || desc.Format == Dxgi.FORMAT_B8G8R8A8_UNORM_SRGB)
-                    {
-                        image.Bgra = new byte[w * h * 4];
-                        for (int y = 0; y < h; y++)
-                            Marshal.Copy(IntPtr.Add(map.Data, y * (int)map.RowPitch), image.Bgra, y * w * 4, w * 4);
-                    }
-                    else
-                        throw new NotSupportedException("Unexpected desktop format " + desc.Format);
-                    return image;
-                }
-                finally
-                {
-                    Dxgi.Method<Dxgi.Unmap>(context, 15)(context, staging, 0);
-                }
+                int w = (int)desc.Width, h = (int)desc.Height;
+                var image = new DesktopImage { Bounds = new Rectangle(bounds.Location, new Size(w, h)) };
+                if (desc.Format == Dxgi.FORMAT_R16G16B16A16_FLOAT)
+                    image.Half = new short[w * h * 4];
+                else if (desc.Format == Dxgi.FORMAT_B8G8R8A8_UNORM || desc.Format == Dxgi.FORMAT_B8G8R8A8_UNORM_SRGB)
+                    image.Bgra = new byte[w * h * 4];
+                else
+                    throw new NotSupportedException("Unexpected desktop format " + desc.Format);
+                ReadBack(device, context, texture, desc, image);
+                return image;
             }
             finally
             {
-                foreach (IntPtr p in new[] { staging, texture, resource })
+                foreach (IntPtr p in new[] { texture, resource })
                     if (p != IntPtr.Zero)
                         Marshal.Release(p);
                 if (holding)
                     Dxgi.Method<Dxgi.NoArgs>(dupl, 14)(dupl);
-                foreach (IntPtr p in new[] { dupl, newer, context, device })
+                foreach (IntPtr p in new[] { dupl, newer })
                     if (p != IntPtr.Zero)
                         Marshal.Release(p);
+            }
+        }
+
+        // Copies `texture` into the image's pixels a band of rows at a time. A staging copy of a whole
+        // 5120 × 2160 HDR desktop is 88 MB, and the graphics driver keeps memory that size pooled long after
+        // it's released.
+        internal static void ReadBack(IntPtr device, IntPtr context, IntPtr texture, Dxgi.TEXTURE2D_DESC desc, DesktopImage image)
+        {
+            int w = (int)desc.Width, h = (int)desc.Height, band = Math.Min(h, BandRows);
+            Dxgi.TEXTURE2D_DESC copy = desc;
+            copy.Height = (uint)band;
+            copy.MipLevels = 1;
+            copy.ArraySize = 1;
+            copy.SampleCount = 1;
+            copy.SampleQuality = 0;
+            copy.Usage = 3;              // D3D11_USAGE_STAGING
+            copy.BindFlags = 0;
+            copy.CPUAccessFlags = 0x20000; // D3D11_CPU_ACCESS_READ
+            copy.MiscFlags = 0;
+            IntPtr staging;
+            Check(Dxgi.Method<Dxgi.CreateTexture2D>(device, 5)(device, ref copy, IntPtr.Zero, out staging), "Capture");
+            try
+            {
+                for (int top = 0; top < h; top += band)
+                {
+                    int rows = Math.Min(band, h - top);
+                    var box = new Dxgi.BOX { Top = (uint)top, Right = desc.Width, Bottom = (uint)(top + rows), Back = 1 };
+                    Dxgi.Method<Dxgi.CopySubresourceRegion>(context, 46)(context, staging, 0, 0, 0, 0, texture, 0, ref box);
+                    Dxgi.MAPPED map;
+                    Check(Dxgi.Method<Dxgi.Map>(context, 14)(context, staging, 0, 1, 0, out map), "Capture"); // D3D11_MAP_READ
+                    try
+                    {
+                        for (int y = 0; y < rows; y++)
+                        {
+                            IntPtr row = IntPtr.Add(map.Data, y * (int)map.RowPitch);
+                            if (image.Half != null)
+                                Marshal.Copy(row, image.Half, (top + y) * w * 4, w * 4);
+                            else
+                                Marshal.Copy(row, image.Bgra, (top + y) * w * 4, w * 4);
+                        }
+                    }
+                    finally
+                    {
+                        Dxgi.Method<Dxgi.Unmap>(context, 15)(context, staging, 0);
+                    }
+                }
+            }
+            finally
+            {
+                Marshal.Release(staging);
             }
         }
 
@@ -511,6 +580,9 @@ namespace SdrBrightness
         public delegate int GetOutputDesc(IntPtr self, out OUTPUT_DESC desc);
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+        public delegate int GetAdapterDesc1(IntPtr self, out ADAPTER_DESC1 desc);
+
+        [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         public delegate int DuplicateOutput(IntPtr self, IntPtr device, out IntPtr duplication);
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -529,7 +601,8 @@ namespace SdrBrightness
         public delegate int CreateTexture2D(IntPtr self, ref TEXTURE2D_DESC desc, IntPtr initialData, out IntPtr texture);
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-        public delegate void CopyResource(IntPtr self, IntPtr destination, IntPtr source);
+        public delegate void CopySubresourceRegion(IntPtr self, IntPtr destination, uint destinationSubresource,
+            uint x, uint y, uint z, IntPtr source, uint sourceSubresource, ref BOX box);
 
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         public delegate int Map(IntPtr self, IntPtr resource, uint subresource, int mapType, uint flags, out MAPPED mapped);
@@ -546,6 +619,18 @@ namespace SdrBrightness
             public int AttachedToDesktop;
             public int Rotation; // 0 unspecified, 1 identity
             public IntPtr Monitor;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct ADAPTER_DESC1
+        {
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)]
+            public string Description;
+            public uint VendorId, DeviceId, SubSysId, Revision;
+            public UIntPtr DedicatedVideoMemory, DedicatedSystemMemory, SharedSystemMemory;
+            public uint LuidLow;
+            public int LuidHigh;
+            public uint Flags;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -569,6 +654,12 @@ namespace SdrBrightness
             public uint SampleCount, SampleQuality;
             public int Usage;
             public uint BindFlags, CPUAccessFlags, MiscFlags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct BOX
+        {
+            public uint Left, Top, Front, Right, Bottom, Back;
         }
 
         [StructLayout(LayoutKind.Sequential)]

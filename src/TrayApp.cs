@@ -435,7 +435,11 @@ namespace SdrBrightness
                         List<DesktopImage> all = ScreenCapture.Capture(null);
                         picker = new RegionPicker(all);
                         picker.Picked += area => CopyScreenshot(all, area, "Region");
-                        picker.Closed += delegate { picker = null; };
+                        picker.Closed += delegate
+                        {
+                            picker = null;
+                            CollectSoon();
+                        };
                         picker.Show();
                         return;
                     }
@@ -452,6 +456,18 @@ namespace SdrBrightness
                 picker = null;
                 osd.ShowText(Theme.GlyphWarning, "Screenshot failed · " + ex.Message);
             }
+            finally
+            {
+                if (picker == null) // a region picker collects when it closes
+                    CollectSoon();
+            }
+        }
+
+        // A screenshot leaves a few hundred MB of pixel buffers behind, and an idle tray app allocates too
+        // little for the GC to get round to them on its own. Collect once the capture is out of scope.
+        void CollectSoon()
+        {
+            popup.BeginInvoke((Action)delegate { GC.Collect(); });
         }
 
         // The foreground window's visible frame, or the display under the pointer for the desktop and taskbar.
