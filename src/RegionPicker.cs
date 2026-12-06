@@ -46,12 +46,18 @@ namespace SdrBrightness
             if (finished)
                 return;
             finished = true;
-            foreach (PickerWindow w in windows)
-                w.Close();
-            if (area.HasValue && Picked != null)
-                Picked(area.Value);
-            if (Closed != null)
-                Closed();
+            try
+            {
+                foreach (PickerWindow w in windows)
+                    w.Close();
+                if (area.HasValue && Picked != null)
+                    Picked(area.Value);
+            }
+            finally
+            {
+                if (Closed != null)
+                    Closed(); // always, or the app would think a pick is still going on
+            }
         }
     }
 
@@ -133,6 +139,13 @@ namespace SdrBrightness
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
+        // Closed some other way, such as Alt+F4: that cancels the pick on every display.
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            base.OnFormClosed(e);
+            owner.Finish(null);
+        }
+
         protected override void OnDeactivate(EventArgs e)
         {
             base.OnDeactivate(e);
@@ -147,11 +160,6 @@ namespace SdrBrightness
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button == MouseButtons.Right)
-            {
-                owner.Finish(null);
-                return;
-            }
             if (e.Button != MouseButtons.Left)
                 return;
             Rectangle before = Dirty();
@@ -176,6 +184,13 @@ namespace SdrBrightness
         protected override void OnMouseUp(MouseEventArgs e)
         {
             base.OnMouseUp(e);
+            // Right-click cancels on the release. On the press, the release would go to the app underneath
+            // and open its context menu.
+            if (e.Button == MouseButtons.Right)
+            {
+                owner.Finish(null);
+                return;
+            }
             if (e.Button != MouseButtons.Left || !dragging)
                 return;
             dragging = false;

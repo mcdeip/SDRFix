@@ -18,6 +18,7 @@ namespace SdrBrightness
         readonly Primaries primaries;
         readonly Theme theme = Theme.Current();
         readonly float scale;
+        Icon appIcon;
         readonly Font titleFont, bodyFont, labelFont, smallFont, glyphFont;
         readonly SegmentPicker picker;
         readonly TextBox peakBox;
@@ -40,7 +41,7 @@ namespace SdrBrightness
             AutoScaleMode = AutoScaleMode.None;
             try
             {
-                Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                Icon = appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             }
             catch (Exception)
             {
@@ -266,6 +267,8 @@ namespace SdrBrightness
                 foreach (var font in new[] { titleFont, bodyFont, labelFont, smallFont, glyphFont })
                     font.Dispose();
             base.Dispose(disposing);
+            if (disposing && appIcon != null)
+                appIcon.Dispose();
         }
     }
 }

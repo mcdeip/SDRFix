@@ -22,8 +22,14 @@ namespace SdrBrightness
         public string ActiveProfile;  // file name of the default HDR profile
         public string LastError;
         public bool HdrWanted;        // the HDR content profile was last asked for, even if Windows hasn't caught up yet
-        public int Seq;
+        public int Seq;               // the newest change sent to Windows
+        public int DoneSeq;           // the newest one it has answered
         public int HotkeyValue = -1;  // where shortcut presses have moved the slider before they commit
+
+        public bool Applying
+        {
+            get { return DoneSeq != Seq; }
+        }
 
         public string Model
         {
@@ -71,6 +77,7 @@ namespace SdrBrightness
                     return;
                 Settings.SetGamma(s.Model, gamma);
                 Commit(s, popup.ValueOf(i), popup.HdrOnOf(i));
+                CommitSameModel(s, false);
             };
             popup.SetupClicked += i => ShowSetup(Shown(i), false);
             popup.LinkToggled += on =>
@@ -78,6 +85,8 @@ namespace SdrBrightness
                 Settings.LinkDisplays = on;
                 PushToPopup();
             };
+            // Closed from outside (Task Manager, taskkill): nothing works without the flyout, so leave cleanly.
+            popup.FormClosed += delegate { ExitThread(); };
             hotkeys.Pressed += OnHotkey;
             hotkeyCommit.Tick += delegate { FlushHotkey(); };
             // Displays come and go, or become the main one, in several steps; look once they've settled.
@@ -137,12 +146,21 @@ namespace SdrBrightness
             }
         }
 
-        // The display with the active window (the pointer's, when no window has focus).
+        // The display with the active window (the pointer's, when no window or only the desktop has focus).
         DisplayState Focused()
         {
             IntPtr foreground = Native.GetForegroundWindow();
-            string name = foreground != IntPtr.Zero ? Native.DisplayNameOf(foreground) : Native.DisplayNameAt(Cursor.Position);
+            string name = foreground != IntPtr.Zero && !IsDesktop(foreground) ? Native.DisplayNameOf(foreground) : Native.DisplayNameAt(Cursor.Position);
             return states.FirstOrDefault(s => string.Equals(s.Display.GdiName, name, StringComparison.OrdinalIgnoreCase)) ?? Primary;
+        }
+
+        // The desktop's own window spans every display, so it doesn't say which one is in use.
+        static bool IsDesktop(IntPtr hwnd)
+        {
+            var name = new StringBuilder(64);
+            Native.GetClassName(hwnd, name, name.Capacity);
+            string kind = name.ToString();
+            return kind == "Progman" || kind == "WorkerW";
         }
 
         int CurrentValue(DisplayState s)
@@ -214,7 +232,7 @@ namespace SdrBrightness
         void ShowPopupAtTray()
         {
             Rectangle work = Screen.PrimaryScreen.WorkingArea;
-            ShowPopup(new Point(work.Right, work.Bottom));
+            ShowPopup(new Point(work.Right - 1, work.Bottom - 1)); // the last pixel that's still on the main display
         }
 
         void OnTrayClick(object sender, MouseEventArgs e)
@@ -269,6 +287,8 @@ namespace SdrBrightness
 
             if (!ready)
                 SetStatus(d, "HDR is off on " + s.Display.Name + " · turn it on in Display settings", StatusKind.Info, false);
+            else if (s.Applying)
+                SetStatus(d, "Applying…", StatusKind.Busy, false);
             else if (s.LastError != null)
                 SetStatus(d, s.LastError + " · click to retry", StatusKind.Error, true);
             else if (hdrActive)
@@ -300,6 +320,7 @@ namespace SdrBrightness
             if (s == null || !s.Display.HdrOn)
                 return;
             s.HdrWanted = hdr;
+            s.RawValue = value; // where it's headed, so nothing starts from the old position before Windows answers
             popup.SetStatus(shown.IndexOf(s), "Applying…", StatusKind.Busy, false);
             applier.Submit(new ApplyRequest
             {
@@ -313,16 +334,30 @@ namespace SdrBrightness
             });
         }
 
+        // Displays of one model share a gamma choice and profile files, so a change made through one of them
+        // has to reach the others too.
+        void CommitSameModel(DisplayState changed, bool reload)
+        {
+            if (changed == null || changed.Model == null)
+                return;
+            foreach (DisplayState s in states)
+                if (s != changed && s.Model == changed.Model)
+                    Commit(s, CurrentValue(s), s.HdrWanted, reload);
+        }
+
         void OnApplied(ApplyResult result)
         {
             DisplayState s = Find(result.DevicePath);
             if (s == null)
                 return; // the display has gone since
-            s.RawValue = result.Value;
+            s.DoneSeq = result.Seq;
             s.ActiveProfile = result.ActiveProfile;
             s.LastError = result.Error;
-            if (result.Seq == s.Seq)
+            if (result.Seq == s.Seq) // otherwise a newer change is already on its way
+            {
+                s.RawValue = result.Value;
                 s.HdrWanted = ProfileLibrary.IsHdr(s.ActiveProfile);
+            }
             UpdateTooltip();
             int i = shown.IndexOf(s);
             if (!popup.Interacting && (i < 0 || popup.ValueOf(i) == result.Value))
@@ -383,6 +418,8 @@ namespace SdrBrightness
             int step = Settings.HotkeyStep * (action == HotkeyAction.BrightnessUp ? 1 : -1);
             foreach (DisplayState s in targets)
             {
+                if (s.HotkeyValue < 0)
+                    ReadBrightness(s);
                 s.HotkeyValue = BrightnessPopup.Snap((s.HotkeyValue >= 0 ? s.HotkeyValue : CurrentValue(s)) + step);
                 applier.Submit(new ApplyRequest { Display = s.Display, Value = s.HotkeyValue }); // brightness now, profile once presses stop
             }
@@ -399,6 +436,16 @@ namespace SdrBrightness
             }
             else
                 osd.ShowLevel(focused.HotkeyValue, focused.Display.GdiName);
+        }
+
+        // Brightness can be moved outside this app, in Windows' own display settings for one.
+        static void ReadBrightness(DisplayState s)
+        {
+            if (s.Applying)
+                return; // Windows doesn't report a change that's still on its way
+            int? level = s.Display.GetSdrWhiteLevel();
+            if (level.HasValue)
+                s.RawValue = Math.Max(0, Math.Min(100, HdrDisplay.SliderFromLevel(level.Value)));
         }
 
         void FlushHotkey()
@@ -434,7 +481,17 @@ namespace SdrBrightness
                     {
                         List<DesktopImage> all = ScreenCapture.Capture(null);
                         picker = new RegionPicker(all);
-                        picker.Picked += area => CopyScreenshot(all, area, "Region");
+                        picker.Picked += area =>
+                        {
+                            try
+                            {
+                                CopyScreenshot(all, area, "Region");
+                            }
+                            catch (Exception ex)
+                            {
+                                Notify(Theme.GlyphWarning, "Screenshot failed · " + ex.Message);
+                            }
+                        };
                         picker.Closed += delegate
                         {
                             picker = null;
@@ -461,6 +518,13 @@ namespace SdrBrightness
                 if (picker == null) // a region picker collects when it closes
                     CollectSoon();
             }
+        }
+
+        // Shows a screenshot's outcome once the capture code has returned. That code runs with per-monitor
+        // DPI coordinates, which the indicator isn't laid out for.
+        void Notify(string glyph, string text)
+        {
+            popup.BeginInvoke((Action)delegate { osd.ShowText(glyph, text); });
         }
 
         // A screenshot leaves a few hundred MB of pixel buffers behind, and an idle tray app allocates too
@@ -490,7 +554,7 @@ namespace SdrBrightness
         {
             if (area.Width <= 0 || area.Height <= 0)
             {
-                osd.ShowText(Theme.GlyphWarning, "Nothing on screen to capture");
+                Notify(Theme.GlyphWarning, "Nothing on screen to capture");
                 return;
             }
             bool toneMapped, copied = true, saved = true;
@@ -521,13 +585,13 @@ namespace SdrBrightness
                 }
             }
             if (copied && saved)
-                osd.ShowText(Theme.GlyphCamera, what + " copied and saved" + (toneMapped ? " · HDR tone-mapped" : ""));
+                Notify(Theme.GlyphCamera, what + " copied and saved" + (toneMapped ? " · HDR tone-mapped" : ""));
             else if (copied)
-                osd.ShowText(Theme.GlyphWarning, what + " copied · couldn't save it to the screenshot folder");
+                Notify(Theme.GlyphWarning, what + " copied · couldn't save it to the screenshot folder");
             else if (saved)
-                osd.ShowText(Theme.GlyphWarning, what + " saved · couldn't open the clipboard");
+                Notify(Theme.GlyphWarning, what + " saved · couldn't open the clipboard");
             else
-                osd.ShowText(Theme.GlyphWarning, "Couldn't copy or save the screenshot");
+                Notify(Theme.GlyphWarning, "Couldn't copy or save the screenshot");
         }
 
         // "Screenshot 2026-11-04 142233.png", numbered when several land in the same second.
@@ -588,7 +652,10 @@ namespace SdrBrightness
             RefreshState();
             s = Find(path);
             if (s != null)
+            {
                 Commit(s, CurrentValue(s), s.HdrWanted, true);
+                CommitSameModel(s, true);
+            }
             // After the setup window has closed, so closing it doesn't dismiss the slider.
             popup.BeginInvoke((Action)ShowPopupAtTray);
         }
@@ -691,6 +758,7 @@ namespace SdrBrightness
                 {
                     Settings.SetGamma(model, choice);
                     Commit(s, CurrentValue(s), s.HdrWanted);
+                    CommitSameModel(s, false);
                 })
                 {
                     RadioCheck = true,
@@ -771,6 +839,7 @@ namespace SdrBrightness
             menu.Dispose();
             popup.Dispose();
             osd.Dispose();
+            ScreenCapture.DropDevices();
             if (iconHandle != IntPtr.Zero)
                 Native.DestroyIcon(iconHandle);
             base.ExitThreadCore();

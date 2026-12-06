@@ -333,9 +333,6 @@ namespace SdrBrightness
         [DllImport("user32.dll")]
         public static extern uint MapVirtualKey(uint code, uint mapType);
 
-        [DllImport("user32.dll")]
-        public static extern short GetKeyState(int vk);
-
         public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         public const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
 

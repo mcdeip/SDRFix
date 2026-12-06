@@ -16,6 +16,7 @@ namespace SdrBrightness
         readonly float scale;
         Hotkey hotkey;
         int held; // modifiers down while no key has been pressed yet
+        bool leftWin, rightWin; // Windows keys held, followed from the key messages this box receives
         bool hover;
 
         public event EventHandler Changed;
@@ -41,7 +42,7 @@ namespace SdrBrightness
             }
         }
 
-        static int CurrentModifiers()
+        int CurrentModifiers()
         {
             Keys keys = ModifierKeys;
             int mods = 0;
@@ -51,7 +52,7 @@ namespace SdrBrightness
                 mods |= Hotkey.Control;
             if ((keys & Keys.Shift) != 0)
                 mods |= Hotkey.Shift;
-            if (Native.GetKeyState(0x5B) < 0 || Native.GetKeyState(0x5C) < 0)
+            if (leftWin || rightWin)
                 mods |= Hotkey.Win;
             return mods;
         }
@@ -60,6 +61,10 @@ namespace SdrBrightness
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
             Keys key = keyData & Keys.KeyCode;
+            if (key == Keys.LWin)
+                leftWin = true;
+            else if (key == Keys.RWin)
+                rightWin = true;
             int mods = CurrentModifiers();
             switch (key)
             {
@@ -72,6 +77,9 @@ namespace SdrBrightness
                     Invalidate();
                     return true;
             }
+            // Shift+Tab still moves back a field and Alt+F4 still closes the window.
+            if ((key == Keys.Tab && mods == Hotkey.Shift) || (key == Keys.F4 && mods == Hotkey.Alt))
+                return base.ProcessCmdKey(ref msg, keyData);
             if (mods == 0)
             {
                 if (key == Keys.Tab || key == Keys.Escape)
@@ -117,6 +125,11 @@ namespace SdrBrightness
         {
             if (m.Msg == WM_KEYUP || m.Msg == WM_SYSKEYUP)
             {
+                Keys released = (Keys)(int)m.WParam;
+                if (released == Keys.LWin)
+                    leftWin = false;
+                else if (released == Keys.RWin)
+                    rightWin = false;
                 held = CurrentModifiers();
                 Invalidate();
                 // Releasing Alt alone would otherwise open the window menu and swallow the next key.
@@ -158,6 +171,7 @@ namespace SdrBrightness
         {
             base.OnLostFocus(e);
             held = 0;
+            leftWin = rightWin = false; // their release goes to whichever window has the keyboard by then
             Invalidate();
         }
 
@@ -216,6 +230,7 @@ namespace SdrBrightness
         readonly Dictionary<HotkeyAction, HotkeyBox> boxes = new Dictionary<HotkeyAction, HotkeyBox>();
         readonly SegmentPicker stepPicker;
         readonly FlatButton saveButton, cancelButton, defaultsButton, openButton, changeButton;
+        Icon appIcon;
         string folder = Settings.ScreenshotFolder; // saved with the shortcuts
         string message = "";
         StatusKind messageKind;
@@ -234,7 +249,7 @@ namespace SdrBrightness
             AutoScaleMode = AutoScaleMode.None;
             try
             {
-                Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                Icon = appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             }
             catch (Exception)
             {
@@ -242,6 +257,14 @@ namespace SdrBrightness
             BackColor = theme.Background;
             ForeColor = theme.Text;
             ClientSize = new Size(S(WidthDip), S(HeightDip));
+            // On a short screen (1080p at 150%, for one) the window would reach behind the taskbar, Save and
+            // Cancel with it. Everything is laid out from `scale`, so a smaller one makes it all fit.
+            int room = Screen.FromPoint(Cursor.Position).WorkingArea.Height - (Height - ClientSize.Height);
+            if (ClientSize.Height > room)
+            {
+                scale = FitScale(scale, room);
+                ClientSize = new Size(S(WidthDip), S(HeightDip));
+            }
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
 
             titleFont = new Font("Segoe UI Semibold", 20 * scale, GraphicsUnit.Pixel);
@@ -343,6 +366,12 @@ namespace SdrBrightness
             return (int)Math.Round(dip * scale);
         }
 
+        // The scale at which the window's content is `room` pixels tall, within reason.
+        internal static float FitScale(float scale, int room)
+        {
+            return Math.Max(0.6f * scale, Math.Min(scale, room / HeightDip));
+        }
+
         // The brightness and HDR rows come first, then step per press, then the screenshot section.
         static float ActionTop(int index)
         {
@@ -402,6 +431,14 @@ namespace SdrBrightness
                 seen[hotkey] = action;
             }
 
+            // What's saved now. If Windows refuses one of the new shortcuts it all goes back, so that Cancel
+            // still means no change.
+            var previous = new Dictionary<HotkeyAction, Hotkey>();
+            foreach (HotkeyAction action in HotkeyManager.Actions)
+                previous[action] = Settings.GetHotkey(action);
+            int previousStep = Settings.HotkeyStep;
+            string previousFolder = Settings.ScreenshotFolder;
+
             foreach (HotkeyAction action in HotkeyManager.Actions)
                 Settings.SetHotkey(action, boxes[action].Hotkey);
             Settings.HotkeyStep = int.Parse(stepPicker.Value, CultureInfo.InvariantCulture);
@@ -414,6 +451,10 @@ namespace SdrBrightness
                 return;
             }
             SetMessage(TakenMessage(manager.Failed) + " · pick another", StatusKind.Error);
+            foreach (HotkeyAction action in HotkeyManager.Actions)
+                Settings.SetHotkey(action, previous[action]);
+            Settings.HotkeyStep = previousStep;
+            Settings.ScreenshotFolder = previousFolder;
             manager.Pause(true);
         }
 
@@ -471,6 +512,8 @@ namespace SdrBrightness
                 foreach (var font in new[] { titleFont, bodyFont, labelFont, smallFont, glyphFont, sectionFont })
                     font.Dispose();
             base.Dispose(disposing);
+            if (disposing && appIcon != null)
+                appIcon.Dispose();
         }
     }
 }

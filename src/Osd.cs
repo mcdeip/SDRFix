@@ -25,6 +25,9 @@ namespace SdrBrightness
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
+            // Makes it a layered window. Only then does the TRANSPARENT style below pass clicks on to other
+            // apps' windows; without it they'd land here and be lost.
+            AllowTransparency = true;
             Text = "SDR brightness indicator";
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
             hideTimer.Tick += delegate

@@ -50,6 +50,12 @@ namespace SdrBrightness
                 int i = pending.FindIndex(p => p.Display.DevicePath == request.Display.DevicePath);
                 if (i >= 0)
                 {
+                    if (pending[i].Final && !request.Final)
+                    {
+                        // Brightness alone mustn't cancel a waiting profile change: that one takes the new value.
+                        pending[i].Value = request.Value;
+                        return;
+                    }
                     if (pending[i].Reload)
                         request.Reload = true;
                     pending.RemoveAt(i);

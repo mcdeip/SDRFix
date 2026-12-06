@@ -299,6 +299,12 @@ Windows' *SDR content brightness* slider maps to SDR white as **nits = 80 + 4 ×
 The exe isn't code-signed, so SmartScreen may warn the first time you run it. Choose
 *More info → Run anyway*, or build it yourself from source (see below).
 
+For the same reason an antivirus, Microsoft Defender included, may flag a new release for a while.
+These are guesses from automated checks that distrust small unsigned programs which register
+global shortcuts, copy to the clipboard and can start with Windows. SDRFix does all three because
+they're its features, and it never connects to the internet. Every release lists the SHA-256 of
+its exe so you can check your download, and all of the source is in this repository.
+
 ## Files and settings
 
 - **Profiles:** `C:\Windows\System32\spool\drivers\color\SdrBrightness-<display model>-<gamma>-<step>.icm`,

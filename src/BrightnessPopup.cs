@@ -243,6 +243,8 @@ namespace SdrBrightness
         {
             if (!Visible)
                 return;
+            if (dragging)
+                commitPending = true; // a drag always ends in a commit
             dragging = false;
             Capture = false;
             FlushCommit();
@@ -255,6 +257,17 @@ namespace SdrBrightness
         {
             base.OnDeactivate(e);
             HidePopup();
+        }
+
+        // There's one flyout for as long as the app runs, so Alt+F4 hides it like Esc does instead of destroying it.
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                HidePopup();
+            }
+            base.OnFormClosing(e);
         }
 
         // Fallback for when Windows refused to give the popup focus, so Deactivate never fires.
@@ -348,6 +361,7 @@ namespace SdrBrightness
             {
                 dragging = false;
                 Capture = false;
+                commitPending = true; // a drag always ends in a commit
                 FlushCommit();
                 Invalidate();
                 return;
@@ -399,6 +413,7 @@ namespace SdrBrightness
             if (dragging)
             {
                 dragging = false;
+                commitPending = true;
                 FlushCommit();
                 Invalidate();
             }
@@ -419,6 +434,8 @@ namespace SdrBrightness
 
         protected override void OnMouseWheel(MouseEventArgs e)
         {
+            if (dragging)
+                return; // the drag owns the change until the button is released
             int section = SectionAt(e.Y);
             if (section >= 0)
                 active = section;
@@ -434,6 +451,10 @@ namespace SdrBrightness
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            // While the thumb is held only Esc and Enter do anything; another change on top of the drag
+            // would commit halfway through it and leave the release without one.
+            if (dragging && keyData != Keys.Escape && keyData != Keys.Enter)
+                return true;
             PopupDisplay d = displays[active];
             switch (keyData)
             {
