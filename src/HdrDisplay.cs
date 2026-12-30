@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Windows.Forms;
 
 namespace SdrBrightness
 {
@@ -46,6 +47,40 @@ namespace SdrBrightness
                         return "Display";
                 return id.Length > 0 ? id : "Display";
             }
+        }
+
+        string unitId;
+
+        // Tells displays of one model apart: the model plus a hash of the EDID serial number, or of the port
+        // for a display without one. Letters and digits only, like ModelId, so it fits in profile names.
+        public string UnitId
+        {
+            get
+            {
+                if (unitId == null)
+                {
+                    byte[] edid = Primaries.ReadEdid(DevicePath);
+                    uint serial = edid == null ? 0 : BitConverter.ToUInt32(edid, 12);
+                    string[] parts = (DevicePath ?? "").Split('#');
+                    uint hash = 2166136261; // FNV-1a
+                    foreach (char ch in serial != 0 ? serial.ToString("X8") : parts.Length > 2 ? parts[2].ToUpperInvariant() : "")
+                        hash = unchecked((hash ^ ch) * 16777619);
+                    unitId = ModelId + "x" + hash.ToString("X8");
+                }
+                return unitId;
+            }
+        }
+
+        // Whose profiles this display uses: its own once it has a correction, else the ones its model shares.
+        public string ProfileSet
+        {
+            get { return Settings.GetCorrection(UnitId) != null && ProfileLibrary.HasGamma(UnitId, null) ? UnitId : ModelId; }
+        }
+
+        // Null when Windows Forms doesn't list the display.
+        public Screen Screen
+        {
+            get { return Array.Find(Screen.AllScreens, s => string.Equals(s.DeviceName, GdiName, StringComparison.OrdinalIgnoreCase)); }
         }
 
         public static List<HdrDisplay> GetAll()
@@ -198,6 +233,12 @@ namespace SdrBrightness
             if (hr != 0)
                 hr = Native.ColorProfileAddDisplayAssociation(scope, fileName, AdapterId, SourceId, true, true);
             return hr;
+        }
+
+        // Takes the profile off this display's list again.
+        public void RemoveProfile(string fileName)
+        {
+            Native.ColorProfileRemoveDisplayAssociation(ProfileScope(), fileName, AdapterId, SourceId, true);
         }
     }
 }

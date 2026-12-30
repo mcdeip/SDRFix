@@ -32,6 +32,81 @@ namespace SdrBrightness
             }
         }
 
+        static string GetText(string name)
+        {
+            using (var key = Registry.CurrentUser.OpenSubKey(Key))
+                return key == null ? null : key.GetValue(name) as string;
+        }
+
+        // Null removes the value.
+        static void SetText(string name, object value)
+        {
+            using (var key = Registry.CurrentUser.CreateSubKey(Key))
+            {
+                if (value == null)
+                    key.DeleteValue(name, false);
+                else
+                    key.SetValue(name, value.ToString());
+            }
+        }
+
+        // A display's own white balance and calibration, by HdrDisplay.UnitId; null when it has none.
+        public static WhiteBalance GetWhiteBalance(string unit)
+        {
+            return WhiteBalance.Parse(GetText("WhiteBalance-" + unit));
+        }
+
+        public static void SetWhiteBalance(string unit, WhiteBalance balance)
+        {
+            SetText("WhiteBalance-" + unit, balance);
+        }
+
+        public static Calibration GetCalibration(string unit)
+        {
+            return Calibration.Parse(GetText("Calibration-" + unit));
+        }
+
+        public static void SetCalibration(string unit, Calibration calibration)
+        {
+            SetText("Calibration-" + unit, calibration);
+        }
+
+        // The color temperature a display's white should have, by HdrDisplay.UnitId.
+        public static int GetKelvin(string unit)
+        {
+            int kelvin;
+            return int.TryParse(GetText("Kelvin-" + unit), out kelvin) && kelvin >= WhitePoint.Min && kelvin <= WhitePoint.Max ? kelvin : WhitePoint.Standard;
+        }
+
+        public static void SetKelvin(string unit, int kelvin)
+        {
+            SetText("Kelvin-" + unit, kelvin == WhitePoint.Standard ? null : (object)kelvin);
+        }
+
+        // What a display's profiles are corrected with, or null when it uses the ones its model shares.
+        public static Correction GetCorrection(string unit)
+        {
+            return Correction.For(GetCalibration(unit), GetKelvin(unit), GetWhiteBalance(unit));
+        }
+
+        // ArgyllCMS's spotread.exe, which reads the meter.
+        public static string SpotreadPath
+        {
+            get { return GetText("SpotreadPath"); }
+            set { SetText("SpotreadPath", value); }
+        }
+
+        // The file that tunes the meter to a display model's panel, or null.
+        public static string GetScreenType(string model)
+        {
+            return GetText("ScreenType-" + model);
+        }
+
+        public static void SetScreenType(string model, string path)
+        {
+            SetText("ScreenType-" + model, path);
+        }
+
         // With several HDR displays: whether their sliders move together, and the brightness shortcuts change
         // all of them rather than just the display with the active window.
         public static bool LinkDisplays

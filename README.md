@@ -84,13 +84,14 @@ over the desktop.
 | **Gamma** | 2.2 or 2.4, switch any time | Whatever the profile was made for (the generic set is 2.2) | Whatever the LUT was made for |
 | **Performance** | No cost. Windows applies the profile in its display pipeline. | No cost (same mechanism) | Turns off DirectFlip and MPO on that monitor so every window goes through DWM. Exclusive full-screen games aren't covered. |
 | **Windows updates** | Uses documented Windows features | Uses documented Windows features | The hook depends on DWM internals. The original tool stopped working with Windows 11 22H2 and now lives on in a fork. |
-| **Full color calibration** | No. It corrects gamma only. | No. It corrects gamma only. | Yes. A measured 3D LUT can also correct gamut and grayscale. |
+| **Color calibration** | Optional. With a colorimeter, it [corrects](#calibration) white, grayscale and the primary colors. | No. It corrects gamma only. | Yes. A measured 3D LUT can also correct single colors anywhere in between. |
 
 SDRFix uses the same mechanism as a single gamma profile. Nothing is patched or injected, and
 there's no performance cost. What it fixes is that mechanism's weakness: a single profile is
 only right at one brightness level, and switching profiles by hand is a chore. It also makes the
-profiles for your display, using its primaries and peak brightness, rather than generic ones. If
-you need full measured calibration, a 3D LUT does more than SDRFix can.
+profiles for your display, using its primaries and peak brightness, rather than generic ones. It can
+build a [measured calibration](#calibration) into them too. A 3D LUT can still correct more, since it
+can treat every mix of colors separately.
 
 ---
 
@@ -147,10 +148,87 @@ Setup then creates all 43 profiles in a second or two: 21 steps × 2 gammas, plu
 profile. Running it again (say, with a different peak) overwrites them in place, and SDRFix
 re-applies the active one.
 
-<p align="center"><img src="docs/images/setup.png" width="462" alt="SDRFix setup: gamma 2.2 or 2.4, peak brightness 1300 nits, display AW3926QW with color primaries from EDID"></p>
+<p align="center"><img src="docs/images/setup.png" width="462" alt="SDRFix setup: gamma 2.2 or 2.4, peak brightness 1300 nits, white temperature 6500 K, white balance 100, 100, 100, no calibration yet, display AW3926QW with color primaries from EDID"></p>
 
 For the peak, use your display's real HDR peak, for example from a review, your display's
 specifications, or the Windows HDR Calibration app.
+
+### White temperature
+
+White is 6500 K (D65) by default, which nearly all content is made for. Set **White temperature** in
+setup to any other from 4000 to 10000 K: lower is warmer, higher is cooler. Grays and colors move with
+it, white stays as bright as the slider says, and HDR content gets it too. It's set for each display on
+its own.
+
+- **Without a calibration,** SDRFix takes it that the display itself shows 6500 K, so the result is as
+  accurate as the display.
+- **With one,** you can change the temperature any time without measuring again. Calibrate again at the
+  new temperature if you want it exact.
+
+Very warm or cool whites need more of one color than of the others, so the brightest HDR highlights can
+come out closer to the display's own white.
+
+### White balance
+
+If one display looks warmer or cooler than the one next to it, set its **White balance** in setup.
+The three numbers are how much of the red, green and blue light to keep, in percent. 100, 100, 100
+changes nothing.
+
+- **White looks too warm:** lower red, and green a little less, for example 96, 97, 100.
+- **White looks too cool:** lower blue, and green slightly, for example 100, 99, 96.
+- **With a colorimeter:** [calibrate](#calibration) both displays instead, and use this for a last
+  touch by eye. Different kinds of panels can look slightly different even when a meter says they match.
+
+Keep at least one color at 100, or the picture only gets darker. The correction comes after the
+gamma curve, so the tint is the same from black to white, and it's part of the HDR content profile
+too.
+
+A white balance belongs to one display, even when you have two of the same model: that display gets
+its own 43 profiles, and the ones its model shares stay as they are. Setup opens on the display it's
+setting up, so you can tell them apart. Set it back to 100, 100, 100 to return to the shared ones.
+
+### Calibration
+
+With a colorimeter, such as an i1Display Pro, SDRFix can measure a display and correct its white to
+6500 K, or to the [white temperature](#white-temperature) you set, its grays to the brightness and tint
+they should have, and its red, green and blue. This is optional.
+
+<p align="center"><img src="docs/images/calibrate.png" width="462" alt="SDRFix calibration: choose the measuring tool, spotread.exe from ArgyllCMS, and optionally a screen type file for the panel, then Start"></p>
+
+1. Download [ArgyllCMS](https://www.argyllcms.com/downloadwin.html) and unpack it anywhere. It's free,
+   it's a separate project, and SDRFix uses its `spotread.exe` to read the meter.
+2. If you can, get a **screen type file** for your display. Colorimeters are tuned for certain kinds of
+   panels, and without one the white of an OLED can be visibly off. The
+   [Colorimeter Corrections Database](https://colorimetercorrections.displaycal.net/) has many. Use a
+   `.ccss` file with an i1Display Pro or one of its relatives.
+3. Have the display on for half an hour, dim the room, and pick the picture mode you use.
+4. In setup, enter the peak brightness, choose **Calibrate…**, and pick the two files. Then press
+   **Start**, put the meter flat on the square and press **Space**.
+5. After about 4 minutes you see the error before and after. Choose **Use it**, then **Create
+   profiles**. That's what saves the calibration, so SDRFix asks first if you're about to close setup
+   without it.
+
+**One calibration covers every brightness step, and HDR.** In HDR mode Windows tells a display exactly
+how many nits to show, whatever the slider is set to. So SDRFix measures how the display handles each
+amount of light, from 0.5 to 460 nits or 95% of the peak, and builds the correction into all 43
+profiles. Grays brighter than the display can manage are left to the display, and so are colors purer
+than its panel can show. The color correction is only kept if measuring again shows that it helps.
+
+**It can fix EOTF tracking too.** Some HDR monitors, often only in certain picture modes, don't show the
+brightness Windows asks for: grays come out too bright or too dark, mostly in the shadows. Since grays are
+measured and corrected by brightness as well as tint, a calibration fixes that for SDR and HDR content
+alike, within the range above. On one QD-OLED monitor in its *HDR Peak 400* mode, a 1-nit gray came out
+48% too bright before and within 1% after. What it can't fix is dimming: OLEDs lower their brightness
+when a large part of the screen is bright, and no color profile can prevent that.
+
+The readings of the last calibration are saved as `SDRFix calibration <display>.txt` in your temporary
+files folder (`%TEMP%`), in case a result looks wrong.
+
+While it measures, the display is set to 480 nits with a temporary profile, and SDRFix's shortcuts are
+off. Everything is put back at the end, or when you press **Esc**. Like a white balance, a calibration
+belongs to one display and gives it its own profiles. Running setup again keeps it, until you choose
+**Remove**. OLEDs shift as they age, so repeat it once or twice a year. Repeat it too if you change the
+display's picture mode.
 
 ### Several displays
 
@@ -308,8 +386,10 @@ its exe so you can check your download, and all of the source is in this reposit
 ## Files and settings
 
 - **Profiles:** `C:\Windows\System32\spool\drivers\color\SdrBrightness-<display model>-<gamma>-<step>.icm`,
-  plus `SdrBrightness-<display model>-HDR.icm`. Profiles are named per display model, so each
-  display gets its own set. Two displays of the same model share one.
+  plus `SdrBrightness-<display model>-HDR.icm`. Profiles are named per display model, so two
+  displays of the same model share a set. A display with its own
+  [white temperature](#white-temperature), [white balance](#white-balance) or [calibration](#calibration)
+  has its own, with `x` and an 8-character ID after the model.
 - **Screenshots:** `Documents\SDRFix Screenshots`, unless you choose another folder
 - **Settings:** `HKEY_CURRENT_USER\Software\SdrBrightness`
 - **Start with Windows:** the `SdrBrightness` value under
@@ -352,6 +432,8 @@ README.
 
 - The correction curve follows [ColorControl](https://github.com/Maassoft/ColorControl) by
   Maassoft and its "Pure Power" SDR transfer function.
+- Meter readings come from [ArgyllCMS](https://www.argyllcms.com/) by Graeme Gill, which you download
+  separately.
 - MHC2 research by [dantmnf](https://github.com/dantmnf/MHC2), which made HDR-mode calibration
   profiles on Windows practical.
 

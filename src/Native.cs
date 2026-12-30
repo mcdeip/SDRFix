@@ -178,6 +178,10 @@ namespace SdrBrightness
         public static extern int ColorProfileAddDisplayAssociation(int scope, string profileName, LUID targetAdapterID,
             uint sourceID, bool setAsDefault, bool associateAsAdvancedColor);
 
+        [DllImport("mscms.dll", CharSet = CharSet.Unicode)]
+        public static extern int ColorProfileRemoveDisplayAssociation(int scope, string profileName, LUID targetAdapterID,
+            uint sourceID, bool dissociateAdvancedColor);
+
         [DllImport("mscms.dll")]
         public static extern int ColorProfileGetDisplayDefault(int scope, LUID targetAdapterID, uint sourceID,
             int profileType, int profileSubType, out IntPtr profileName);
@@ -190,6 +194,11 @@ namespace SdrBrightness
 
         [DllImport("kernel32.dll")]
         public static extern IntPtr LocalFree(IntPtr mem);
+
+        public const uint ES_SYSTEM_REQUIRED = 0x1, ES_DISPLAY_REQUIRED = 0x2, ES_CONTINUOUS = 0x80000000;
+
+        [DllImport("kernel32.dll")]
+        public static extern uint SetThreadExecutionState(uint flags);
 
         // ---- Windows / shell ----
 

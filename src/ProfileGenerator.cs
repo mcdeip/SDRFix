@@ -47,7 +47,7 @@ namespace SdrBrightness
         }
 
         // \\?\DISPLAY#DELA2F9#5&9d7a230&1&UID8453#{...} is stored under Enum\DISPLAY\DELA2F9\5&9d7a230&1&UID8453.
-        static byte[] ReadEdid(string devicePath)
+        public static byte[] ReadEdid(string devicePath)
         {
             string[] parts = (devicePath ?? "").Split('#');
             if (parts.Length < 3)
@@ -78,41 +78,49 @@ namespace SdrBrightness
         public static readonly string[] Gammas = { "2.2", "2.4" };
         const int LutSize = 1024;
 
-        public static string SdrFileName(string model, string gamma, int value)
+        // `set` is whose profiles they are: a display model's, or one display's own (HdrDisplay.ProfileSet).
+        public static string SdrFileName(string set, string gamma, int value)
         {
-            return Prefix + model + "-" + gamma + "-" + value.ToString("000", CultureInfo.InvariantCulture) + ".icm";
+            return Prefix + set + "-" + gamma + "-" + value.ToString("000", CultureInfo.InvariantCulture) + ".icm";
         }
 
-        public static string HdrFileName(string model)
+        public static string HdrFileName(string set)
         {
-            return Prefix + model + "-HDR.icm";
+            return Prefix + set + "-HDR.icm";
         }
 
-        // Every slider step for both gammas, plus a gamma-neutral profile for HDR content.
-        // Returns the number of files written.
-        public static int CreateAll(string directory, string model, string displayName, Primaries primaries, int peakNits)
+        // Every slider step for both gammas, plus a gamma-neutral profile for HDR content, all with the
+        // display's correction if it has one (else null). Returns the number of files written.
+        public static int CreateAll(string directory, string set, string displayName, Primaries primaries, int peakNits, Correction correction)
         {
             int count = 0;
+            string suffix = correction != null ? correction.Label : "";
             foreach (string gamma in Gammas)
             {
                 double g = double.Parse(gamma, CultureInfo.InvariantCulture);
                 for (int v = BrightnessPopup.Min; v <= BrightnessPopup.Max; v += BrightnessPopup.Step)
                 {
                     int white = HdrDisplay.NitsFromSlider(v);
-                    string description = v + " · Gamma " + gamma + " · " + white + " nits";
-                    Write(Path.Combine(directory, SdrFileName(model, gamma, v)), Build(description, primaries, peakNits, SdrLut(white, g)));
+                    string description = v + " · Gamma " + gamma + " · " + white + " nits" + suffix;
+                    Write(Path.Combine(directory, SdrFileName(set, gamma, v)), Build(description, primaries, peakNits, SdrLut(white, g), correction));
                     count++;
                 }
             }
-            CreateHdr(directory, model, displayName, primaries, peakNits);
+            // Identity curve over 0 nits to the display's peak, e.g. "HDR 1300 nits (AW3926QW)" in Windows' list.
+            WriteHdr(Path.Combine(directory, HdrFileName(set)),
+                "HDR " + peakNits + " nits" + (string.IsNullOrEmpty(displayName) ? "" : " (" + displayName + ")") + suffix,
+                primaries, peakNits, correction);
             return count + 1;
         }
 
-        // Identity curve over 0 nits to the display's peak, e.g. "HDR 1300 nits (AW3926QW)" in Windows' list.
-        public static void CreateHdr(string directory, string model, string displayName, Primaries primaries, int peakNits)
+        // One profile without a gamma curve.
+        public static void WriteHdr(string path, string description, Primaries primaries, int peakNits, Correction correction)
         {
-            string description = "HDR " + peakNits + " nits" + (string.IsNullOrEmpty(displayName) ? "" : " (" + displayName + ")");
-            Write(Path.Combine(directory, HdrFileName(model)), Build(description, primaries, peakNits, new double[] { 0, 1 }));
+            // Two points make a straight line; a correction bends it, which takes a full table.
+            var lut = new double[correction == null ? 2 : LutSize];
+            for (int i = 0; i < lut.Length; i++)
+                lut[i] = i / (double)(lut.Length - 1);
+            Write(path, Build(description, primaries, peakNits, lut, correction));
         }
 
         static void Write(string path, byte[] data)
@@ -147,21 +155,41 @@ namespace SdrBrightness
             return lut;
         }
 
+        // The red, green and blue curves: `lut`, with each channel's light scaled by the correction. That comes
+        // after the gamma correction, where the light is what the display is about to be sent: it's what was
+        // measured, and it keeps a tint the same from black to white.
+        static double[][] Correct(double[] lut, Correction correction)
+        {
+            if (correction == null)
+                return new[] { lut, lut, lut };
+            var luts = new double[3][];
+            for (int c = 0; c < 3; c++)
+            {
+                double top = 0; // a curve may never turn back down
+                luts[c] = Array.ConvertAll(lut, signal =>
+                {
+                    double nits = PqToNits(signal);
+                    return top = Math.Max(top, Math.Min(1, NitsToPq(nits * correction.Gain(c, nits))));
+                });
+            }
+            return luts;
+        }
+
         const double M1 = 0.1593017578125, M2 = 78.84375, C1 = 0.8359375, C2 = 18.8515625, C3 = 18.6875;
 
-        static double PqToNits(double signal)
+        public static double PqToNits(double signal)
         {
             double p = Math.Pow(signal, 1 / M2);
             return 10000 * Math.Pow(Math.Max(p - C1, 0) / (C2 - C3 * p), 1 / M1);
         }
 
-        static double NitsToPq(double nits)
+        public static double NitsToPq(double nits)
         {
             double p = Math.Pow(Math.Max(nits, 0) / 10000, M1);
             return Math.Pow((C1 + C2 * p) / (1 + C3 * p), M2);
         }
 
-        static double SrgbEncode(double linear)
+        public static double SrgbEncode(double linear)
         {
             if (linear >= 1)
                 return 1;
@@ -175,7 +203,7 @@ namespace SdrBrightness
         static readonly double[] D50 = { 0.9642, 1.0, 0.8249 };
         static readonly double[,] Bradford = { { 0.8951, 0.2664, -0.1614 }, { -0.7502, 1.7135, 0.0367 }, { 0.0389, -0.0685, 1.0296 } };
 
-        public static byte[] Build(string description, Primaries p, int peakNits, double[] lut)
+        public static byte[] Build(string description, Primaries p, int peakNits, double[] lut, Correction correction)
         {
             double[,] chad = Adaptation(p.Wx, p.Wy);
             double[,] colorants = Multiply(chad, RgbToXyz(p));
@@ -195,7 +223,7 @@ namespace SdrBrightness
                 Tag("bTRC", trc),
                 Tag("chrm", Chromaticity(p)),
                 Tag("lumi", Xyz(0, peakNits, 0)),
-                Tag("MHC2", Mhc2(0, peakNits, lut)),
+                Tag("MHC2", Mhc2(0, peakNits, correction != null ? correction.Matrix : Calibration.NoMatrix, Correct(lut, correction))),
             };
 
             // Tag data follows the table, 4-byte aligned; tags sharing one array share its bytes.
@@ -324,15 +352,15 @@ namespace SdrBrightness
             return w.ToArray();
         }
 
-        // Windows' HDR calibration data: luminance range, a 3x4 matrix (identity: leave Windows'
-        // own gamut mapping alone) and one PQ-in, PQ-out curve per channel.
-        static byte[] Mhc2(double minNits, double maxNits, double[] lut)
+        // Windows' HDR calibration data: luminance range, a 3x4 XYZ-to-XYZ matrix (identity: leave Windows'
+        // own gamut mapping alone) and one PQ-in, PQ-out curve per channel, applied after the matrix.
+        static byte[] Mhc2(double minNits, double maxNits, double[,] matrix, double[][] luts)
         {
-            int lutBytes = 8 + 4 * lut.Length;
+            int lutBytes = 8 + 4 * luts[0].Length;
             var w = new BeWriter();
             w.Sig("MHC2");
             w.U32(0);
-            w.U32((uint)lut.Length);
+            w.U32((uint)luts[0].Length);
             w.S15(minNits);
             w.S15(maxNits);
             w.U32(36);
@@ -340,12 +368,12 @@ namespace SdrBrightness
                 w.U32((uint)(84 + c * lutBytes));
             for (int r = 0; r < 3; r++)
                 for (int c = 0; c < 4; c++)
-                    w.S15(r == c ? 1 : 0);
+                    w.S15(c < 3 ? matrix[r, c] : 0);
             for (int c = 0; c < 3; c++)
             {
                 w.Sig("sf32");
                 w.U32(0);
-                foreach (double v in lut)
+                foreach (double v in luts[c])
                     w.S15(v);
             }
             return w.ToArray();
@@ -353,13 +381,13 @@ namespace SdrBrightness
 
         // ---- Colorimetry ----
 
-        static double[] XyzOf(double x, double y)
+        public static double[] XyzOf(double x, double y)
         {
             return new[] { x / y, 1.0, (1 - x - y) / y };
         }
 
         // Linear RGB to XYZ for the primaries, scaled so RGB white lands on the display's white (Y = 1).
-        static double[,] RgbToXyz(Primaries p)
+        public static double[,] RgbToXyz(Primaries p)
         {
             double[][] columns = { XyzOf(p.Rx, p.Ry), XyzOf(p.Gx, p.Gy), XyzOf(p.Bx, p.By) };
             var m = new double[3, 3];
@@ -383,7 +411,7 @@ namespace SdrBrightness
             return Multiply(Invert(Bradford), Multiply(scale, Bradford));
         }
 
-        static double[,] Multiply(double[,] a, double[,] b)
+        public static double[,] Multiply(double[,] a, double[,] b)
         {
             var m = new double[3, 3];
             for (int i = 0; i < 3; i++)
@@ -393,7 +421,7 @@ namespace SdrBrightness
             return m;
         }
 
-        static double[] Apply(double[,] m, double[] v)
+        public static double[] Apply(double[,] m, double[] v)
         {
             var r = new double[3];
             for (int i = 0; i < 3; i++)
@@ -402,7 +430,7 @@ namespace SdrBrightness
             return r;
         }
 
-        static double[,] Invert(double[,] m)
+        public static double[,] Invert(double[,] m)
         {
             double det = m[0, 0] * (m[1, 1] * m[2, 2] - m[1, 2] * m[2, 1])
                        - m[0, 1] * (m[1, 0] * m[2, 2] - m[1, 2] * m[2, 0])

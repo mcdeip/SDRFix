@@ -35,6 +35,12 @@ namespace SdrBrightness
         {
             get { return Display.ModelId; }
         }
+
+        // Whose profiles it uses: its model's, or its own when it has a correction.
+        public string ProfileSet
+        {
+            get { return Display.ProfileSet; }
+        }
     }
 
     sealed class TrayApp : ApplicationContext
@@ -174,9 +180,9 @@ namespace SdrBrightness
         {
             string model = s != null ? s.Model : null;
             string gamma = Settings.GetGamma(model);
-            if (s != null && !ProfileLibrary.HasGamma(model, gamma))
+            if (s != null && !ProfileLibrary.HasGamma(s.ProfileSet, gamma))
                 foreach (string other in ProfileGenerator.Gammas)
-                    if (ProfileLibrary.HasGamma(model, other))
+                    if (ProfileLibrary.HasGamma(s.ProfileSet, other))
                         return other;
             return gamma;
         }
@@ -185,7 +191,7 @@ namespace SdrBrightness
         {
             var available = new bool[ProfileGenerator.Gammas.Length];
             for (int i = 0; i < available.Length; i++)
-                available[i] = s != null && ProfileLibrary.HasGamma(s.Model, ProfileGenerator.Gammas[i]);
+                available[i] = s != null && ProfileLibrary.HasGamma(s.ProfileSet, ProfileGenerator.Gammas[i]);
             return available;
         }
 
@@ -247,6 +253,8 @@ namespace SdrBrightness
 
         void ShowPopup(Point anchor)
         {
+            if (CalibrateWindow.Measuring)
+                return;
             RefreshState();
             popup.ShowNear(anchor);
         }
@@ -267,7 +275,7 @@ namespace SdrBrightness
 
         PopupDisplay Describe(DisplayState s)
         {
-            ColorProfile hdrProfile = ProfileLibrary.HdrFor(s.Model);
+            ColorProfile hdrProfile = ProfileLibrary.HdrFor(s.ProfileSet);
             bool ready = s.Display.HdrOn;
             bool hdrActive = ProfileLibrary.IsHdr(s.ActiveProfile);
             int value = CurrentValue(s);
@@ -279,7 +287,7 @@ namespace SdrBrightness
                 HdrOn = hdrActive,
                 HdrAvailable = ready && hdrProfile != null,
                 HdrHint = hdrProfile == null ? "No HDR profile yet · setup creates one"
-                    : hdrProfile.Model != null ? "No gamma curve · 0–" + Math.Round(hdrProfile.PeakNits) + " nits"
+                    : hdrProfile.Set != null ? "No gamma curve · 0–" + Math.Round(hdrProfile.PeakNits) + " nits"
                     : "Applies " + hdrProfile.FileName + " · no gamma curve",
                 Gamma = GammaFor(s),
                 GammaAvailable = GammaAvailability(s),
@@ -297,7 +305,7 @@ namespace SdrBrightness
                 SetStatus(d, "Windows is set to " + s.RawValue + " · click to snap to " + value, StatusKind.Warning, true);
             else
             {
-                ColorProfile expected = ProfileLibrary.Find(s.Model, d.Gamma, value);
+                ColorProfile expected = ProfileLibrary.Find(s.ProfileSet, d.Gamma, value);
                 if (expected == null)
                     SetStatus(d, "No profile for " + value + " · brightness only", StatusKind.Warning, false);
                 else if (string.Equals(s.ActiveProfile, expected.FileName, StringComparison.OrdinalIgnoreCase))
@@ -334,15 +342,15 @@ namespace SdrBrightness
             });
         }
 
-        // Displays of one model share a gamma choice and profile files, so a change made through one of them
-        // has to reach the others too.
+        // Displays of one model share a gamma choice and, unless one is corrected on its own, profile files. So a change
+        // made through one of them has to reach the others too.
         void CommitSameModel(DisplayState changed, bool reload)
         {
             if (changed == null || changed.Model == null)
                 return;
             foreach (DisplayState s in states)
                 if (s != changed && s.Model == changed.Model)
-                    Commit(s, CurrentValue(s), s.HdrWanted, reload);
+                    Commit(s, CurrentValue(s), s.HdrWanted, reload && s.ProfileSet == changed.ProfileSet);
         }
 
         void OnApplied(ApplyResult result)
@@ -368,6 +376,8 @@ namespace SdrBrightness
 
         void OnHotkey(HotkeyAction action)
         {
+            if (CalibrateWindow.Measuring)
+                return;
             if (action == HotkeyAction.ScreenshotWindow || action == HotkeyAction.ScreenshotDesktop || action == HotkeyAction.ScreenshotRegion)
             {
                 Screenshot(action); // with HDR off too
@@ -397,7 +407,7 @@ namespace SdrBrightness
                 // Always the active window's display: it's about what's showing there.
                 FlushHotkey();
                 string on = several ? " · " + focused.Display.Name : "";
-                if (ProfileLibrary.HdrFor(focused.Model) == null)
+                if (ProfileLibrary.HdrFor(focused.ProfileSet) == null)
                 {
                     osd.ShowText(Theme.GlyphWarning, "No HDR profile" + on + " · run setup from the tray menu", focused.Display.GdiName);
                     return;
@@ -639,7 +649,7 @@ namespace SdrBrightness
         static int SuggestedPeak(DisplayState s)
         {
             if (s != null)
-                foreach (ColorProfile profile in new[] { ProfileLibrary.Get(s.ActiveProfile), ProfileLibrary.HdrFor(s.Model) })
+                foreach (ColorProfile profile in new[] { ProfileLibrary.Get(s.ActiveProfile), ProfileLibrary.HdrFor(s.ProfileSet) })
                     if (profile != null && profile.PeakNits >= 100 && profile.PeakNits <= 10000)
                         return (int)Math.Round(profile.PeakNits);
             return 1000;
@@ -678,6 +688,11 @@ namespace SdrBrightness
         void BuildMenu()
         {
             menu.MenuItems.Clear();
+            if (CalibrateWindow.Measuring)
+            {
+                menu.MenuItems.Add(new MenuItem("Calibrating a display… press Esc there to stop") { Enabled = false });
+                return;
+            }
             menu.MenuItems.Add(new MenuItem("Open slider", delegate { ShowPopup(Cursor.Position); }) { DefaultItem = true });
 
             // One HDR display: its items right here. Several: a submenu each, plus linking.
@@ -716,7 +731,14 @@ namespace SdrBrightness
                 Checked = Settings.StartWithWindows,
             });
             menu.MenuItems.Add("-");
-            menu.MenuItems.Add("Exit", delegate { ExitThread(); });
+            menu.MenuItems.Add("Exit", delegate { Exit(); });
+        }
+
+        void Exit()
+        {
+            // A calibration that isn't saved yet would be lost with setup.
+            if (setup == null || setup.MayClose())
+                ExitThread();
         }
 
         // SDR brightness steps, the gamma choice and the HDR content profile for one display.
@@ -724,7 +746,7 @@ namespace SdrBrightness
         {
             bool ready = s != null && s.Display.HdrOn;
             bool hdrActive = s != null && ProfileLibrary.IsHdr(s.ActiveProfile);
-            string model = s != null ? s.Model : null;
+            string model = s != null ? s.Model : null, set = s != null ? s.ProfileSet : null;
             string gamma = GammaFor(s);
 
             var levels = new MenuItem("SDR brightness" + (s != null && s.RawValue >= 0 ? "  (" + s.RawValue + ")" : "")) { Enabled = ready };
@@ -732,7 +754,7 @@ namespace SdrBrightness
             {
                 int value = v;
                 string text = v + "  ·  " + HdrDisplay.NitsFromSlider(v) + " nits"
-                    + (ProfileLibrary.Find(model, gamma, v) == null ? "   (no profile)" : "");
+                    + (ProfileLibrary.Find(set, gamma, v) == null ? "   (no profile)" : "");
                 levels.MenuItems.Add(new MenuItem(text, delegate { Commit(s, value, s.HdrWanted); })
                 {
                     RadioCheck = true,
@@ -767,9 +789,9 @@ namespace SdrBrightness
                 });
             }
 
-            ColorProfile hdrProfile = ProfileLibrary.HdrFor(model);
+            ColorProfile hdrProfile = ProfileLibrary.HdrFor(set);
             string hdrKey = Settings.GetHotkey(HotkeyAction.ToggleHdr).IsEmpty ? "" : "\t" + Settings.GetHotkey(HotkeyAction.ToggleHdr);
-            var hdr = new MenuItem("HDR content profile" + (hdrProfile != null && hdrProfile.Model == null ? "  (" + hdrProfile.FileName + ")" : "") + hdrKey,
+            var hdr = new MenuItem("HDR content profile" + (hdrProfile != null && hdrProfile.Set == null ? "  (" + hdrProfile.FileName + ")" : "") + hdrKey,
                 delegate { Commit(s, CurrentValue(s), !hdrActive); })
             {
                 Checked = hdrActive,
@@ -831,6 +853,7 @@ namespace SdrBrightness
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             FlushHotkey();
+            applier.Finish(3000);
             hotkeys.Dispose();
             hotkeyCommit.Dispose();
             displayChange.Dispose();

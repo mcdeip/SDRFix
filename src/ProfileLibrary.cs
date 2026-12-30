@@ -11,7 +11,7 @@ namespace SdrBrightness
         public string FileName;
         public string Description;
         public double PeakNits;  // lumi tag, 0 when absent
-        public string Model;     // set on profiles created by setup
+        public string Set;       // whose it is (HdrDisplay.ProfileSet), on profiles created by setup
         public string Gamma;     // "2.2" / "2.4" on setup's SDR profiles
         public bool IsHdr;       // gamma-neutral profile for HDR content
 
@@ -22,7 +22,8 @@ namespace SdrBrightness
     }
 
     // Indexes the HDR (MHC2) profiles in the system color folder:
-    // - setup's sets, "SdrBrightness-DELA2F9-2.2-040.icm" (and "...-HDR.icm"), per display and gamma;
+    // - setup's sets, "SdrBrightness-DELA2F9-2.2-040.icm" (and "...-HDR.icm"), per display model and gamma, or
+    //   "SdrBrightness-DELA2F9x1A2B3C4D-..." for one display with its own correction;
     // - hand-made ones, where "40.icm" or a description like "40 (sRGB built-in)" belongs to slider value 40,
     //   and "HDR.icc" / description "HDR" is the gamma-neutral profile for HDR content.
     static class ProfileLibrary
@@ -35,49 +36,49 @@ namespace SdrBrightness
         static string scannedDir;
         static DateTime scannedStamp;
 
-        static string Key(string model, string gamma, int value)
+        static string Key(string set, string gamma, int value)
         {
-            return model + "|" + gamma + "|" + value;
+            return set + "|" + gamma + "|" + value;
         }
 
         // Once setup has made profiles for this display, only its set for `gamma` is used.
-        public static ColorProfile Find(string model, string gamma, int value)
+        public static ColorProfile Find(string set, string gamma, int value)
         {
             lock (gate)
             {
                 Rescan();
                 ColorProfile profile;
-                if (HasSet(model, null))
-                    return generated.TryGetValue(Key(model, gamma, value), out profile) ? profile : null;
+                if (HasSet(set, null))
+                    return generated.TryGetValue(Key(set, gamma, value), out profile) ? profile : null;
                 return byValue.TryGetValue(value, out profile) ? profile : null;
             }
         }
 
         // Setup's HDR profile for this display (0 nits to its peak) once it exists, else one you named HDR.
-        public static ColorProfile HdrFor(string model)
+        public static ColorProfile HdrFor(string set)
         {
             lock (gate)
             {
                 Rescan();
                 ColorProfile profile;
-                return generated.TryGetValue(Key(model, "HDR", 0), out profile) ? profile : hdrProfile;
+                return generated.TryGetValue(Key(set, "HDR", 0), out profile) ? profile : hdrProfile;
             }
         }
 
         // True when setup has made SDR profiles for this display (in `gamma`, or in any gamma when null).
-        public static bool HasGamma(string model, string gamma)
+        public static bool HasGamma(string set, string gamma)
         {
             lock (gate)
             {
                 Rescan();
-                return HasSet(model, gamma);
+                return HasSet(set, gamma);
             }
         }
 
-        static bool HasSet(string model, string gamma)
+        static bool HasSet(string set, string gamma)
         {
             foreach (ColorProfile profile in generated.Values)
-                if (profile.Gamma != null && string.Equals(profile.Model, model, StringComparison.OrdinalIgnoreCase)
+                if (profile.Gamma != null && string.Equals(profile.Set, set, StringComparison.OrdinalIgnoreCase)
                     && (gamma == null || profile.Gamma == gamma))
                     return true;
             return false;
@@ -177,7 +178,7 @@ namespace SdrBrightness
 
                 if (ParseGenerated(stem, profile))
                 {
-                    sets[profile.IsHdr ? Key(profile.Model, "HDR", 0) : Key(profile.Model, profile.Gamma, ValueOf(stem))] = profile;
+                    sets[profile.IsHdr ? Key(profile.Set, "HDR", 0) : Key(profile.Set, profile.Gamma, ValueOf(stem))] = profile;
                     continue;
                 }
 
@@ -218,7 +219,7 @@ namespace SdrBrightness
             scannedStamp = stamp;
         }
 
-        // "SdrBrightness-<model>-<gamma>-<value>" or "SdrBrightness-<model>-HDR".
+        // "SdrBrightness-<set>-<gamma>-<value>" or "SdrBrightness-<set>-HDR".
         static bool ParseGenerated(string stem, ColorProfile profile)
         {
             if (!stem.StartsWith(ProfileGenerator.Prefix, StringComparison.OrdinalIgnoreCase))
@@ -226,13 +227,13 @@ namespace SdrBrightness
             string[] parts = stem.Substring(ProfileGenerator.Prefix.Length).Split('-');
             if (parts.Length == 2 && parts[1].Equals("HDR", StringComparison.OrdinalIgnoreCase))
             {
-                profile.Model = parts[0];
+                profile.Set = parts[0];
                 profile.IsHdr = true;
                 return true;
             }
             if (parts.Length == 3 && Array.IndexOf(ProfileGenerator.Gammas, parts[1]) >= 0 && ValueOf(stem) >= 0)
             {
-                profile.Model = parts[0];
+                profile.Set = parts[0];
                 profile.Gamma = parts[1];
                 return true;
             }

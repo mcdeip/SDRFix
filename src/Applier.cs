@@ -32,6 +32,7 @@ namespace SdrBrightness
         readonly Control ui;
         readonly object gate = new object();
         readonly AutoResetEvent wake = new AutoResetEvent(false);
+        readonly ManualResetEvent idle = new ManualResetEvent(true);
         readonly List<ApplyRequest> pending = new List<ApplyRequest>(); // at most one per display, oldest first
 
         public event Action<ApplyResult> Applied;
@@ -61,8 +62,15 @@ namespace SdrBrightness
                     pending.RemoveAt(i);
                 }
                 pending.Add(request);
+                idle.Reset();
             }
             wake.Set();
+        }
+
+        // Before exiting: a display must not be left halfway through a profile change.
+        public void Finish(int ms)
+        {
+            idle.WaitOne(ms);
         }
 
         void Run()
@@ -75,6 +83,8 @@ namespace SdrBrightness
                     request = pending.Count > 0 ? pending[0] : null;
                     if (request != null)
                         pending.RemoveAt(0);
+                    else
+                        idle.Set();
                 }
                 if (request == null)
                 {
@@ -122,8 +132,8 @@ namespace SdrBrightness
             if (err != 0)
                 result.Error = "Couldn't set brightness (error " + err + ")";
 
-            string model = r.Display.ModelId;
-            ColorProfile profile = r.Hdr ? ProfileLibrary.HdrFor(model) : ProfileLibrary.Find(model, r.Gamma, r.Value);
+            string set = r.Display.ProfileSet;
+            ColorProfile profile = r.Hdr ? ProfileLibrary.HdrFor(set) : ProfileLibrary.Find(set, r.Gamma, r.Value);
             string active = r.Display.GetDefaultProfile();
             bool selected = profile != null && string.Equals(active, profile.FileName, StringComparison.OrdinalIgnoreCase);
             // Re-selecting the active profile only makes Windows reload it, which is wanted only after a rewrite.
@@ -132,10 +142,10 @@ namespace SdrBrightness
                 if (selected)
                 {
                     // Windows rereads a profile when it's selected, not when it's already the default.
-                    ColorProfile other = r.Hdr ? ProfileLibrary.Find(model, r.Gamma, r.Value)
-                        : ProfileLibrary.Find(model, r.Gamma == ProfileGenerator.Gammas[0] ? ProfileGenerator.Gammas[1] : ProfileGenerator.Gammas[0], r.Value);
+                    ColorProfile other = r.Hdr ? ProfileLibrary.Find(set, r.Gamma, r.Value)
+                        : ProfileLibrary.Find(set, r.Gamma == ProfileGenerator.Gammas[0] ? ProfileGenerator.Gammas[1] : ProfileGenerator.Gammas[0], r.Value);
                     if (other == null || other == profile)
-                        other = ProfileLibrary.HdrFor(model);
+                        other = ProfileLibrary.HdrFor(set);
                     if (other != null && other != profile)
                         r.Display.SetDefaultProfile(other.FileName);
                 }

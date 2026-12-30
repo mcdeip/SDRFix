@@ -1,61 +1,48 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace SdrBrightness
 {
-    // Creates setup's profile sets for a display: pick the gamma to start with and enter its peak brightness.
-    sealed class SetupWindow : Form
+    // Creates setup's profile sets for a display: pick the gamma to start with, enter its peak brightness and,
+    // if wanted, another white temperature, a white balance and a measured calibration.
+    sealed class SetupWindow : DialogWindow
     {
-        const float WidthDip = 460, HeightDip = 364, Pad = 24;
-        const float GammaRowDip = 128, PeakRowDip = 188, InfoDip = 248, MessageDip = 270, FooterDip = 300;
-        const TextFormatFlags Line = TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.VerticalCenter;
+        const float GammaRowDip = 128, PeakRowDip = 188, KelvinRowDip = 248, WhiteRowDip = 308, CalibrationRowDip = 368;
+        const float InfoDip = 428, MessageRowDip = 450, FooterRowDip = 480, HeightDip = 544;
+        const float ColorDip = 62, ColorGapDip = 6;
+
+        // A text box with a border drawn around it, optionally with a letter in front.
+        sealed class Field
+        {
+            public TextBox Box;
+            public Rectangle Bounds;
+            public string Letter;
+        }
 
         public event Action<string> ProfilesCreated; // the gamma to switch to
 
         readonly HdrDisplay display;
         readonly Primaries primaries;
-        readonly Theme theme = Theme.Current();
-        readonly float scale;
-        Icon appIcon;
-        readonly Font titleFont, bodyFont, labelFont, smallFont, glyphFont;
         readonly SegmentPicker picker;
-        readonly TextBox peakBox;
-        readonly FlatButton createButton, closeButton;
-        string message = "";
-        StatusKind messageKind;
+        readonly Field peakField, kelvinField;
+        readonly Field[] colorFields; // red, green, blue
+        readonly FlatButton calibrateButton, removeButton, createButton, closeButton;
+        Calibration calibration; // saved once the profiles are created with it
+        bool unsaved; // measured in this window, and no profiles created since
 
         public SetupWindow(HdrDisplay display, string gamma, int peakNits, bool firstRun)
+            : base(display, "SDRFix setup", HeightDip, MessageRowDip, FooterRowDip)
         {
             this.display = display;
             primaries = display != null ? Primaries.ForDisplay(display.DevicePath) : Primaries.Srgb();
-            using (var g = Graphics.FromHwnd(IntPtr.Zero))
-                scale = g.DpiX / 96f;
-
-            Text = "SDRFix setup";
-            FormBorderStyle = FormBorderStyle.FixedSingle;
-            MaximizeBox = false;
-            MinimizeBox = false;
-            StartPosition = FormStartPosition.CenterScreen;
-            AutoScaleMode = AutoScaleMode.None;
-            try
-            {
-                Icon = appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            }
-            catch (Exception)
-            {
-            }
-            BackColor = theme.Background;
-            ForeColor = theme.Text;
-            ClientSize = new Size(S(WidthDip), S(HeightDip));
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true);
-
-            titleFont = new Font("Segoe UI Semibold", 20 * scale, GraphicsUnit.Pixel);
-            bodyFont = new Font("Segoe UI", 13 * scale, GraphicsUnit.Pixel);
-            labelFont = new Font("Segoe UI", 14 * scale, GraphicsUnit.Pixel);
-            smallFont = new Font("Segoe UI", 12 * scale, GraphicsUnit.Pixel);
-            glyphFont = new Font(Theme.IconFont, 12 * scale, GraphicsUnit.Pixel);
+            calibration = display != null ? Settings.GetCalibration(display.UnitId) : null;
+            Heading = "Set up gamma profiles";
+            Body = "Creates a profile for every slider step (0, 5 … 100) in gamma 2.2 and 2.4, each correcting " +
+                "SDR apps to a pure power curve at that step's brightness, plus a plain HDR profile for HDR content.";
 
             int w = ClientSize.Width;
             picker = new SegmentPicker(theme, scale, ProfileGenerator.Gammas)
@@ -65,60 +52,52 @@ namespace SdrBrightness
                 BackColor = theme.Background,
                 Bounds = new Rectangle(w - S(Pad + 110), S(GammaRowDip), S(110), S(40)),
             };
+            Controls.Add(picker);
 
-            Rectangle field = FieldRect;
-            peakBox = new TextBox
-            {
-                BorderStyle = BorderStyle.None,
-                Font = labelFont,
-                Text = peakNits.ToString(CultureInfo.InvariantCulture),
-                TextAlign = HorizontalAlignment.Right,
-                MaxLength = 5,
-                BackColor = theme.ControlFill,
-                ForeColor = theme.Text,
-            };
-            peakBox.Bounds = new Rectangle(field.X + S(10), field.Y + (field.Height - peakBox.PreferredHeight) / 2 + 1,
-                field.Width - S(20), peakBox.PreferredHeight);
-            peakBox.KeyPress += (s, e) => e.Handled = !char.IsDigit(e.KeyChar) && !char.IsControl(e.KeyChar);
-            peakBox.TextChanged += delegate
-            {
-                if (messageKind == StatusKind.Error)
-                    SetMessage("", StatusKind.Info);
-            };
-            peakBox.GotFocus += delegate { UpdateField(); };
-            peakBox.LostFocus += delegate { UpdateField(); };
+            peakField = AddField(new Rectangle(w - S(Pad + 36 + 92), S(PeakRowDip + 4), S(92), S(32)), null,
+                peakNits.ToString(CultureInfo.InvariantCulture), false);
+            kelvinField = AddField(new Rectangle(w - S(Pad + 36 + 92), S(KelvinRowDip + 4), S(92), S(32)), null,
+                (display != null ? Settings.GetKelvin(display.UnitId) : WhitePoint.Standard).ToString(CultureInfo.InvariantCulture), false);
 
-            int footer = S(FooterDip), buttonH = S(36), buttonY = footer + (ClientSize.Height - footer - buttonH) / 2;
-            closeButton = new FlatButton(theme, scale)
+            WhiteBalance white = (display != null ? Settings.GetWhiteBalance(display.UnitId) : null)
+                ?? new WhiteBalance(WhiteBalance.Max, WhiteBalance.Max, WhiteBalance.Max);
+            double[] colors = { white.Red, white.Green, white.Blue };
+            colorFields = new Field[3];
+            for (int i = 0; i < 3; i++)
             {
-                Text = firstRun ? "Not now" : "Cancel",
-                Font = bodyFont,
-                BackColor = theme.Footer,
-                Bounds = new Rectangle(w - S(Pad - 2) - S(104), buttonY, S(104), buttonH),
-            };
-            createButton = new FlatButton(theme, scale)
+                float right = Pad + (2 - i) * (ColorDip + ColorGapDip);
+                colorFields[i] = AddField(new Rectangle(w - S(right + ColorDip), S(WhiteRowDip + 4), S(ColorDip), S(32)),
+                    "RGB".Substring(i, 1), WhiteBalance.Format(colors[i]), true);
+            }
+
+            calibrateButton = AddRowButton("Calibrate…", CalibrationRowDip, 104, null);
+            removeButton = AddRowButton("Remove", CalibrationRowDip, 84, calibrateButton);
+            calibrateButton.Click += delegate { Calibrate(); };
+            removeButton.Click += delegate
             {
-                Text = "Create profiles",
-                Primary = true,
-                Font = bodyFont,
-                BackColor = theme.Footer,
-                Bounds = new Rectangle(closeButton.Left - S(4) - S(144), buttonY, S(144), buttonH),
+                calibration = null;
+                unsaved = false;
+                calibrateButton.Focus();
+                UpdateCalibration();
+                SetMessage("Create profiles to go without the calibration", StatusKind.Info);
             };
-            createButton.Click += delegate { Create(); };
+            closeButton = AddFooterButton(firstRun ? "Not now" : "Cancel", 104, false, null);
+            createButton = AddFooterButton("Create profiles", 144, true, closeButton);
+            createButton.Click += delegate
+            {
+                if (Create())
+                    Close();
+            };
             closeButton.Click += delegate { Close(); };
             AcceptButton = createButton;
             CancelButton = closeButton;
-
-            Controls.Add(picker);
-            Controls.Add(peakBox);
-            Controls.Add(createButton);
-            Controls.Add(closeButton);
-            ActiveControl = peakBox;
-            peakBox.SelectAll();
+            UpdateCalibration();
+            ActiveControl = peakField.Box;
+            peakField.Box.SelectAll();
 
             if (display == null)
             {
-                createButton.Enabled = false;
+                createButton.Enabled = calibrateButton.Enabled = false;
                 SetMessage("No display found", StatusKind.Error);
             }
             else if (!display.HdrSupported)
@@ -127,58 +106,138 @@ namespace SdrBrightness
                 SetMessage("Couldn't read the display's EDID · using sRGB primaries", StatusKind.Warning);
         }
 
-        protected override void OnHandleCreated(EventArgs e)
+        IEnumerable<Field> Fields
         {
-            base.OnHandleCreated(e);
-            int dark = theme.Dark ? 1 : 0;
-            Native.DwmSetWindowAttribute(Handle, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
-        }
-
-        int S(float dip)
-        {
-            return (int)Math.Round(dip * scale);
-        }
-
-        Rectangle FieldRect
-        {
-            get { return new Rectangle(ClientSize.Width - S(Pad + 36 + 92), S(PeakRowDip + 4), S(92), S(32)); }
-        }
-
-        void UpdateField()
-        {
-            peakBox.BackColor = peakBox.Focused ? theme.InputFocused : theme.ControlFill;
-            Invalidate(Rectangle.Inflate(FieldRect, S(2), S(2)));
-        }
-
-        void SetMessage(string text, StatusKind kind)
-        {
-            message = text;
-            messageKind = kind;
-            Invalidate(new Rectangle(0, S(MessageDip), ClientSize.Width, S(20)));
-        }
-
-        void Create()
-        {
-            int peak;
-            if (!int.TryParse(peakBox.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out peak) || peak < 100 || peak > 10000)
+            get
             {
-                SetMessage("Enter a peak brightness from 100 to 10000 nits", StatusKind.Error);
-                peakBox.Focus();
-                peakBox.SelectAll();
-                return;
+                yield return peakField;
+                yield return kelvinField;
+                foreach (Field field in colorFields)
+                    yield return field;
             }
+        }
+
+        Field AddField(Rectangle bounds, string letter, string text, bool decimals)
+        {
+            var box = new TextBox
+            {
+                BorderStyle = BorderStyle.None,
+                Font = labelFont,
+                Text = text,
+                TextAlign = HorizontalAlignment.Right,
+                MaxLength = 5,
+                BackColor = theme.ControlFill,
+                ForeColor = theme.Text,
+            };
+            int left = S(letter == null ? 10 : 18), right = S(letter == null ? 10 : 5);
+            box.Bounds = new Rectangle(bounds.X + left, bounds.Y + (bounds.Height - box.PreferredHeight) / 2 + 1,
+                bounds.Width - left - right, box.PreferredHeight);
+            var field = new Field { Box = box, Bounds = bounds, Letter = letter };
+            box.KeyPress += (s, e) => e.Handled = !char.IsDigit(e.KeyChar) && !char.IsControl(e.KeyChar)
+                && !(decimals && (e.KeyChar == '.' || e.KeyChar == ','));
+            box.TextChanged += delegate
+            {
+                if (MessageKind == StatusKind.Error)
+                    SetMessage("", StatusKind.Info);
+            };
+            box.GotFocus += delegate { UpdateField(field); };
+            box.LostFocus += delegate { UpdateField(field); };
+            Controls.Add(box);
+            return field;
+        }
+
+        void UpdateField(Field field)
+        {
+            field.Box.BackColor = field.Box.Focused ? theme.InputFocused : theme.ControlFill;
+            Invalidate(Rectangle.Inflate(field.Bounds, S(2), S(2)));
+        }
+
+        void Reject(Field field, string text)
+        {
+            SetMessage(text, StatusKind.Error);
+            field.Box.Focus();
+            field.Box.SelectAll();
+        }
+
+        // The number in a field, or 0 after saying what it should be.
+        int ReadNumber(Field field, int min, int max, string what)
+        {
+            int value;
+            if (int.TryParse(field.Box.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out value) && value >= min && value <= max)
+                return value;
+            Reject(field, "Enter a " + what);
+            return 0;
+        }
+
+        int ReadPeak()
+        {
+            return ReadNumber(peakField, 100, 10000, "peak brightness from 100 to 10000 nits");
+        }
+
+        int ReadKelvin()
+        {
+            return ReadNumber(kelvinField, WhitePoint.Min, WhitePoint.Max, "white temperature from " + WhitePoint.Min + " to " + WhitePoint.Max + " K");
+        }
+
+        void UpdateCalibration()
+        {
+            removeButton.Visible = calibration != null;
+            calibrateButton.Text = calibration != null ? "Redo…" : "Calibrate…";
+            Invalidate();
+        }
+
+        void Calibrate()
+        {
+            int peak = ReadPeak(), kelvin = peak == 0 ? 0 : ReadKelvin();
+            if (kelvin == 0)
+                return;
+            using (var window = new CalibrateWindow(display, primaries, peak, kelvin))
+            {
+                if (window.ShowDialog(this) != DialogResult.OK)
+                    return;
+                calibration = window.Result;
+                unsaved = true;
+            }
+            UpdateCalibration();
+            createButton.Focus();
+            SetMessage("Calibration ready · create profiles to use it", StatusKind.Success);
+        }
+
+        // False after saying what went wrong.
+        bool Create()
+        {
+            int peak = ReadPeak(), kelvin = peak == 0 ? 0 : ReadKelvin();
+            if (kelvin == 0)
+                return false;
+            var colors = new double[3];
+            for (int i = 0; i < 3; i++)
+                if (!WhiteBalance.TryParsePercent(colorFields[i].Box.Text, out colors[i]))
+                {
+                    Reject(colorFields[i], "Enter a white balance from " + WhiteBalance.Min + " to " + WhiteBalance.Max + " percent");
+                    return false;
+                }
+            var white = new WhiteBalance(colors[0], colors[1], colors[2]);
+            if (white.IsNeutral)
+                white = null;
 
             SetMessage("Creating profiles…", StatusKind.Busy);
             Update();
             Cursor = Cursors.WaitCursor;
             try
             {
-                ProfileGenerator.CreateAll(ProfileLibrary.Directory, display.ModelId, display.Name, primaries, peak);
+                // A correction is for this one display, so it gets profiles of its own.
+                Correction correction = Correction.For(calibration, kelvin, white);
+                ProfileGenerator.CreateAll(ProfileLibrary.Directory, correction != null ? display.UnitId : display.ModelId,
+                    display.Name, primaries, peak, correction);
+                Settings.SetCalibration(display.UnitId, calibration);
+                Settings.SetKelvin(display.UnitId, kelvin);
+                Settings.SetWhiteBalance(display.UnitId, white);
+                unsaved = false;
             }
             catch (Exception ex)
             {
                 SetMessage(ex.Message, StatusKind.Error);
-                return;
+                return false;
             }
             finally
             {
@@ -189,35 +248,60 @@ namespace SdrBrightness
             var handler = ProfilesCreated;
             if (handler != null)
                 handler(picker.Value);
-            Close();
+            return true;
         }
 
-        protected override void OnPaint(PaintEventArgs e)
+        // Asks first when a new calibration would be lost. False to stay open.
+        public bool MayClose()
         {
-            Graphics g = e.Graphics;
-            int w = ClientSize.Width, x = S(Pad), textW = w - S(2 * Pad);
-            g.Clear(theme.Background);
-
-            TextRenderer.DrawText(g, "Set up gamma profiles", titleFont, new Rectangle(x, S(20), textW, S(30)), theme.Text, Line);
-            TextRenderer.DrawText(g,
-                "Creates a profile for every slider step (0, 5 … 100) in gamma 2.2 and 2.4, each correcting " +
-                "SDR apps to a pure power curve at that step's brightness, plus a plain HDR profile for HDR content.",
-                bodyFont, new Rectangle(x, S(58), textW, S(60)), theme.Secondary,
-                TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
-
-            int rightW = S(140);
-            DrawRow(g, S(GammaRowDip), "Gamma", "2.2 for a lit room, 2.4 for a dark one", textW - rightW);
-            DrawRow(g, S(PeakRowDip), "Peak brightness", "Your display's max HDR nits · min is 0", textW - rightW);
-
-            Rectangle field = FieldRect;
-            float pen = Math.Max(1f, scale);
-            Draw.FillRoundRect(g, peakBox.Focused ? theme.InputFocused : theme.ControlFill, theme.ControlBorder, field, 4 * scale, pen);
-            using (var brush = new SolidBrush(peakBox.Focused ? theme.Accent : theme.Tertiary))
+            Form top = this;
+            for (Form next = top; next != null; next = top.OwnedForms.FirstOrDefault(f => f.Visible))
+                top = next;
+            var measured = top as CalibrateWindow;
+            if (top is UnsavedWindow || measured != null && measured.Result != null)
             {
-                int lineH = peakBox.Focused ? S(2) : Math.Max(1, S(1));
-                g.FillRectangle(brush, field.X + S(3), field.Bottom - lineH, field.Width - S(6), lineH);
+                top.Activate(); // it's asking already
+                return false;
             }
-            TextRenderer.DrawText(g, "nits", labelFont, new Rectangle(field.Right + S(8), field.Y, S(36), field.Height), theme.Secondary, Line);
+            if (!unsaved)
+                return true;
+            top.Activate();
+            switch (UnsavedWindow.Ask(top, display, "The new calibration of " + display.Name + " isn't saved until you create profiles. " +
+                "If you discard it, you have to measure again.", "Create profiles"))
+            {
+                case DialogResult.Yes:
+                    return Create();
+                case DialogResult.No:
+                    unsaved = false;
+                    return true;
+                default:
+                    return false;
+            }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            base.OnFormClosing(e);
+            // Windows shutting down or Task Manager don't wait for an answer.
+            if (e.CloseReason == CloseReason.UserClosing && !MayClose())
+                e.Cancel = true;
+        }
+
+        protected override void PaintRows(Graphics g)
+        {
+            int x = S(Pad), textW = ClientSize.Width - S(2 * Pad), right = ClientSize.Width - S(Pad + 140);
+            DrawRow(g, GammaRowDip, "Gamma", "2.2 for a lit room, 2.4 for a dark one", right);
+            DrawRow(g, PeakRowDip, "Peak brightness", "Your display's max HDR nits · min is 0", right);
+            DrawRow(g, KelvinRowDip, "White temperature", WhitePoint.Standard + " K is standard · lower is warmer", right);
+            DrawRow(g, WhiteRowDip, "White balance", "This display only, in percent · 100 is off", colorFields[0].Bounds.X - S(8));
+            DrawRow(g, CalibrationRowDip, "Calibration", calibration == null ? "Correct white and colors with a colorimeter"
+                : "Measured " + calibration.Date.ToString("d MMM yyyy", CultureInfo.InvariantCulture) + " for " + calibration.Kelvin + " K",
+                (calibration == null ? calibrateButton : removeButton).Left - S(8));
+
+            foreach (Field field in Fields)
+                DrawField(g, field);
+            DrawUnit(g, peakField, "nits");
+            DrawUnit(g, kelvinField, "K");
 
             string info = display == null ? "No display"
                 : display.Name + " · " + (primaries.FromEdid ? "color primaries from EDID" : "sRGB primaries") +
@@ -225,50 +309,26 @@ namespace SdrBrightness
                   " gamma profiles + 1 HDR";
             TextRenderer.DrawText(g, info, smallFont, new Rectangle(x, S(InfoDip), textW, S(18)), theme.Tertiary,
                 Line | TextFormatFlags.EndEllipsis);
-            DrawMessage(g, new Rectangle(x, S(MessageDip), textW, S(20)));
-
-            int footer = S(FooterDip);
-            using (var brush = new SolidBrush(theme.Footer))
-                g.FillRectangle(brush, 0, footer, w, ClientSize.Height - footer);
-            using (var divider = new Pen(theme.Divider))
-                g.DrawLine(divider, 0, footer, w, footer);
         }
 
-        void DrawRow(Graphics g, int top, string label, string hint, int width)
+        void DrawUnit(Graphics g, Field field, string unit)
         {
-            TextRenderer.DrawText(g, label, labelFont, new Rectangle(S(Pad), top + S(1), width, S(20)), theme.Text, Line | TextFormatFlags.EndEllipsis);
-            TextRenderer.DrawText(g, hint, smallFont, new Rectangle(S(Pad), top + S(21), width, S(18)), theme.Secondary, Line | TextFormatFlags.EndEllipsis);
+            Rectangle r = field.Bounds;
+            TextRenderer.DrawText(g, unit, labelFont, new Rectangle(r.Right + S(8), r.Y, S(36), r.Height), theme.Secondary, Line);
         }
 
-        void DrawMessage(Graphics g, Rectangle r)
+        void DrawField(Graphics g, Field field)
         {
-            if (string.IsNullOrEmpty(message))
-                return;
-            string glyph = Theme.GlyphSync;
-            Color color = theme.Secondary;
-            if (messageKind == StatusKind.Error)
+            Rectangle r = field.Bounds;
+            bool focused = field.Box.Focused;
+            Draw.FillRoundRect(g, focused ? theme.InputFocused : theme.ControlFill, theme.ControlBorder, r, 4 * scale, Math.Max(1f, scale));
+            using (var brush = new SolidBrush(focused ? theme.Accent : theme.Tertiary))
             {
-                glyph = Theme.GlyphError;
-                color = theme.Error;
+                int lineH = focused ? S(2) : Math.Max(1, S(1));
+                g.FillRectangle(brush, r.X + S(3), r.Bottom - lineH, r.Width - S(6), lineH);
             }
-            else if (messageKind == StatusKind.Warning)
-            {
-                glyph = Theme.GlyphWarning;
-                color = theme.Warning;
-            }
-            TextRenderer.DrawText(g, glyph, glyphFont, new Rectangle(r.X, r.Y, S(16), r.Height), color, Line);
-            TextRenderer.DrawText(g, message, smallFont, new Rectangle(r.X + S(20), r.Y, r.Width - S(20), r.Height), color,
-                Line | TextFormatFlags.EndEllipsis);
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-                foreach (var font in new[] { titleFont, bodyFont, labelFont, smallFont, glyphFont })
-                    font.Dispose();
-            base.Dispose(disposing);
-            if (disposing && appIcon != null)
-                appIcon.Dispose();
+            if (field.Letter != null)
+                TextRenderer.DrawText(g, field.Letter, smallFont, new Rectangle(r.X + S(7), r.Y, S(12), r.Height), theme.Secondary, Line);
         }
     }
 }
