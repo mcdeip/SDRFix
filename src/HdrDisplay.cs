@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
@@ -227,6 +229,30 @@ namespace SdrBrightness
         // Makes the profile the default HDR profile, associating it first if needed. Returns an HRESULT.
         public int SetDefaultProfile(string fileName)
         {
+            int hr = Select(fileName);
+            string active = GetDefaultProfile();
+            if (hr != 0 || active == null || SameFile(active, fileName))
+                return hr;
+
+            // Once the names on a display's list pass 2048 characters in all, Windows refuses to switch between them, yet
+            // reports success for adding one that's on it already. So make room: our other profiles go back on when
+            // they're needed, and this one goes back on last, which makes it the default.
+            foreach (string set in new[] { ModelId, UnitId })
+                foreach (string name in ProfileLibrary.Own(set))
+                    if (!SameFile(name, active))
+                        RemoveProfile(name);
+            RemoveProfile(fileName);
+            hr = Select(fileName);
+            return hr != 0 || SameFile(GetDefaultProfile(), fileName) ? hr : Native.E_FAIL;
+        }
+
+        static bool SameFile(string a, string b)
+        {
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        }
+
+        int Select(string fileName)
+        {
             int scope = ProfileScope();
             int hr = Native.ColorProfileSetDisplayDefaultAssociation(scope, fileName, Native.CPT_ICC,
                 Native.CPST_EXTENDED_DISPLAY_COLOR_MODE, AdapterId, SourceId);
@@ -239,6 +265,37 @@ namespace SdrBrightness
         public void RemoveProfile(string fileName)
         {
             Native.ColorProfileRemoveDisplayAssociation(ProfileScope(), fileName, AdapterId, SourceId, true);
+        }
+
+        // After setup has given a display of this model new profiles: takes the ones SDRFix made earlier off the list of
+        // each display that no longer uses them, and deletes those no display uses.
+        public static void DeleteOldProfiles(string model)
+        {
+            List<HdrDisplay> displays = GetAll().FindAll(d => d.ModelId == model);
+            if (displays.Count == 0)
+                return;
+            List<string> active = displays.ConvertAll(d => d.GetDefaultProfile());
+            foreach (string set in displays.Select(d => d.UnitId).Concat(new[] { model }).Distinct())
+            {
+                bool used = displays.Exists(d => d.ProfileSet == set);
+                foreach (string name in ProfileLibrary.Own(set))
+                {
+                    for (int i = 0; i < displays.Count; i++)
+                        if (displays[i].ProfileSet != set && !SameFile(active[i], name))
+                            displays[i].RemoveProfile(name);
+                    if (used || active.Exists(a => SameFile(a, name)))
+                        continue;
+                    try
+                    {
+                        File.Delete(Path.Combine(ProfileLibrary.Directory, name));
+                    }
+                    catch (Exception)
+                    {
+                        // Made by another account. Off the lists, the file does no harm.
+                    }
+                }
+            }
+            ProfileLibrary.Invalidate();
         }
     }
 }

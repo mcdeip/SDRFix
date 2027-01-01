@@ -14,6 +14,7 @@ namespace SdrBrightness
         public string Set;       // whose it is (HdrDisplay.ProfileSet), on profiles created by setup
         public string Gamma;     // "2.2" / "2.4" on setup's SDR profiles
         public bool IsHdr;       // gamma-neutral profile for HDR content
+        public bool Own;         // SDRFix made the file
 
         public string Label
         {
@@ -82,6 +83,20 @@ namespace SdrBrightness
                     && (gamma == null || profile.Gamma == gamma))
                     return true;
             return false;
+        }
+
+        // The files SDRFix made for this set. Never one that only has a name like ours.
+        public static List<string> Own(string set)
+        {
+            lock (gate)
+            {
+                Rescan();
+                var names = new List<string>();
+                foreach (ColorProfile profile in generated.Values)
+                    if (profile.Own && string.Equals(profile.Set, set, StringComparison.OrdinalIgnoreCase))
+                        names.Add(profile.FileName);
+                return names;
+            }
         }
 
         public static ColorProfile Get(string fileName)
@@ -167,12 +182,12 @@ namespace SdrBrightness
                 string ext = Path.GetExtension(path);
                 if (!ext.Equals(".icm", StringComparison.OrdinalIgnoreCase) && !ext.Equals(".icc", StringComparison.OrdinalIgnoreCase))
                     continue;
-                string description;
+                string description, maker;
                 double peak;
-                if (!TryReadHdrProfile(path, out description, out peak))
+                if (!TryReadHdrProfile(path, out description, out maker, out peak))
                     continue;
 
-                var profile = new ColorProfile { FileName = Path.GetFileName(path), Description = description, PeakNits = peak };
+                var profile = new ColorProfile { FileName = Path.GetFileName(path), Description = description, PeakNits = peak, Own = maker == ProfileGenerator.Maker };
                 files[profile.FileName] = profile;
                 string stem = Path.GetFileNameWithoutExtension(path).Trim();
 
@@ -265,9 +280,9 @@ namespace SdrBrightness
         }
 
         // True for ICC profiles carrying an MHC2 tag (the ones Windows applies in HDR mode).
-        static bool TryReadHdrProfile(string path, out string description, out double peak)
+        static bool TryReadHdrProfile(string path, out string description, out string maker, out double peak)
         {
-            description = null;
+            description = maker = null;
             peak = 0;
             try
             {
@@ -291,6 +306,8 @@ namespace SdrBrightness
                         mhc2 = true;
                     else if (sig == "desc")
                         description = ReadText(b, offset);
+                    else if (sig == "cprt")
+                        maker = ReadText(b, offset);
                     else if (sig == "lumi" && offset + 20 <= b.Length)
                         peak = (int)BE(b, (int)offset + 12) / 65536.0;
                 }

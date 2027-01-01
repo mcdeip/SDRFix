@@ -166,6 +166,7 @@ namespace SdrBrightness
 
         // ---- Color profiles (mscms) ----
 
+        public const int E_FAIL = unchecked((int)0x80004005);
         public const int WCS_PROFILE_MANAGEMENT_SCOPE_CURRENT_USER = 1;
         public const int CPT_ICC = 0;
         public const int CPST_EXTENDED_DISPLAY_COLOR_MODE = 8;

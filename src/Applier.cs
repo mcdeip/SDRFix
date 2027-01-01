@@ -20,6 +20,7 @@ namespace SdrBrightness
     {
         public string DevicePath; // which display
         public int Value;
+        public bool Hdr;          // whether the HDR content profile was asked for
         public string ActiveProfile;
         public string Error;
         public int Seq;
@@ -99,7 +100,7 @@ namespace SdrBrightness
                 }
                 catch (Exception ex)
                 {
-                    result = request.Final ? new ApplyResult { Value = request.Value, Error = ex.Message, Seq = request.Seq } : null;
+                    result = request.Final ? new ApplyResult { Value = request.Value, Hdr = request.Hdr, Error = ex.Message, Seq = request.Seq } : null;
                 }
                 if (result != null)
                     result.DevicePath = request.Display.DevicePath;
@@ -119,6 +120,17 @@ namespace SdrBrightness
                 {
                     // Shutting down.
                 }
+
+                // Setup's new profiles are in use now, so the old ones can go.
+                if (request.Reload && result.Error == null)
+                    try
+                    {
+                        HdrDisplay.DeleteOldProfiles(request.Display.ModelId);
+                    }
+                    catch (Exception)
+                    {
+                        // They only take up space.
+                    }
             }
         }
 
@@ -128,7 +140,7 @@ namespace SdrBrightness
             if (!r.Final)
                 return null;
 
-            var result = new ApplyResult { Value = r.Value, Seq = r.Seq };
+            var result = new ApplyResult { Value = r.Value, Hdr = r.Hdr, Seq = r.Seq };
             if (err != 0)
                 result.Error = "Couldn't set brightness (error " + err + ")";
 

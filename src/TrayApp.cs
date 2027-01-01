@@ -365,6 +365,10 @@ namespace SdrBrightness
             {
                 s.RawValue = result.Value;
                 s.HdrWanted = ProfileLibrary.IsHdr(s.ActiveProfile);
+                // The shortcut's pop-up said what was asked for, before Windows answered.
+                if (s.ActiveProfile != null && s.HdrWanted != result.Hdr && !popup.Visible)
+                    osd.ShowText(Theme.GlyphWarning, "Couldn't turn the HDR content profile " + (result.Hdr ? "on" : "off")
+                        + " · " + s.Display.Name, s.Display.GdiName);
             }
             UpdateTooltip();
             int i = shown.IndexOf(s);

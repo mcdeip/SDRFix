@@ -146,7 +146,8 @@ Setup runs on first launch for your main display, and you can run it again any t
 display's peak HDR brightness.
 Setup then creates all 43 profiles in a second or two: 21 steps × 2 gammas, plus the HDR
 profile. Running it again (say, with a different peak) overwrites them in place, and SDRFix
-re-applies the active one.
+re-applies the active one. It also deletes profiles it made earlier that none of your connected
+displays uses any more. Profiles you made yourself are never touched.
 
 <p align="center"><img src="docs/images/setup.png" width="462" alt="SDRFix setup: gamma 2.2 or 2.4, peak brightness 1300 nits, white temperature 6500 K, white balance 100, 100, 100, no calibration yet, display AW3926QW with color primaries from EDID"></p>
 
@@ -184,8 +185,9 @@ gamma curve, so the tint is the same from black to white, and it's part of the H
 too.
 
 A white balance belongs to one display, even when you have two of the same model: that display gets
-its own 43 profiles, and the ones its model shares stay as they are. Setup opens on the display it's
-setting up, so you can tell them apart. Set it back to 100, 100, 100 to return to the shared ones.
+its own 43 profiles, and the ones its model shares stay for as long as another display uses them.
+Setup opens on the display it's setting up, so you can tell them apart. Set it back to 100, 100, 100
+to return to the shared ones.
 
 ### Calibration
 

@@ -75,6 +75,7 @@ namespace SdrBrightness
     static class ProfileGenerator
     {
         public const string Prefix = "SdrBrightness-";
+        public const string Maker = "Created by SDRFix"; // in every profile, and how ours are told apart later
         public static readonly string[] Gammas = { "2.2", "2.4" };
         const int LutSize = 1024;
 
@@ -212,7 +213,7 @@ namespace SdrBrightness
             var tags = new List<KeyValuePair<string, byte[]>>
             {
                 Tag("desc", Mluc(description)),
-                Tag("cprt", Mluc("Created by SDRFix")),
+                Tag("cprt", Mluc(Maker)),
                 Tag("wtpt", Xyz(D50[0], D50[1], D50[2])),
                 Tag("chad", Sf32(chad)),
                 Tag("rXYZ", Xyz(colorants[0, 0], colorants[1, 0], colorants[2, 0])),
